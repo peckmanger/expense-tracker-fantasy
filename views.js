@@ -3,8 +3,9 @@
 import {
   S, CURRENCIES, curName, PALETTE, SPRITE_EMOJI, esc, pad, today, parseD, curMonth, addMonthsKey, addDays, daysInMonth,
   monthName, fmtDate, dayLabel, daysBetween, startOfWeek, money, dispCur, fmtE, eurToCur, curToEur, eurOf, rate,
-  cat, acct, catsOf, accounts, sumRange, monthStats, byCategory, topN, hasBudget,
+  cat, acct, catsOf, accounts, sumRange, monthStats, byCategory, topN, hasBudget, counted, budgetFor, budgetSource, toDisp,
   totalBudgetEUR, catBudgetEUR, monthlyEquivalentEUR, occurrences, freqLabel, ymd, fmtT, fmtAxis, joe, spentByAccount,
+  travelCur, foreignNote, monthTx, trips, trip, tripTx, activeTrip,
 } from './store.js';
 import { lineChart, barChart, donut } from './charts.js';
 import { px, px2, ico, SPR, ITEM_SPRITES } from './sprites.js';
@@ -40,12 +41,19 @@ const changeBadge = (chg, invert = true, cls = '') => {
 };
 const compact = v => fmtAxis(v);
 const compactT = v => fmtT(v, { compact: true });
+// Small line under a total listing what was recorded in other currencies (e.g. while travelling).
+// Hidden in Joe Mode, because it would give the total away.
+const fxNote = (list, cls = 'fx-note') => { const n = joe() ? '' : foreignNote(list); return n ? `<div class="${cls}">${esc(n)}</div>` : ''; };
+// A journey's little picture: its pixel sprite, or the emoji typed in.
+const tripGlyph = trp => glyph({ sprite: trp.sprite, icon: trp.icon || '🗺️' });
+const tripEmoji = trp => trp.icon || '🗺️';
 const RANGES = () => [['1M', tr('1M')], ['3M', tr('3M')], ['6M', tr('6M')], ['1Y', tr('1Y')]];
 
 export function txRow(t) {
   const c = cat(t.categoryId), a = acct(t.accountId);
   const title = t.note || c.name;
-  const sub = [t.note ? c.name : null, a && a.name].filter(Boolean).join(' • ');
+  const trp = trip(t.tripId);
+  const sub = [t.note ? c.name : null, trp && `${tripEmoji(trp)} ${trp.name}`, a && a.name].filter(Boolean).join(' • ');
   const orig = t.currency !== dispCur() ? money(t.amount, t.currency) : '';
   return `<button class="row" data-a="editTx" data-id="${t.id}">${icon(c)}
     <span class="grow"><span class="t1">${esc(title)}</span><span class="t2">${esc(sub)}${t.recurringId ? ' • ↻' : ''}</span></span>
@@ -54,7 +62,7 @@ export function txRow(t) {
 
 function dailyTotals(mk) {
   const d = {};
-  for (const t of S.tx) if (t.type === 'expense' && t.date.startsWith(mk)) { const k = +t.date.slice(8); d[k] = (d[k] || 0) + eurOf(t); }
+  for (const t of S.tx) if (t.type === 'expense' && t.date.startsWith(mk) && counted(t)) { const k = +t.date.slice(8); d[k] = (d[k] || 0) + eurOf(t); }
   return d;
 }
 function cumulative(mk, upto) {
@@ -139,7 +147,7 @@ export function vHome() {
   const chgTxt = chg != null ? tr('{p} vs last month', { p: `${chg <= 0 ? '↓' : '↑'} ${Math.abs(Math.round(chg * 100))}%` }) : '';
 
   return `
-  ${header(tr('My Hoard'), { eyebrow: new Date().toLocaleDateString(loc(), { weekday: 'long', day: 'numeric', month: 'long' }), right: iconBtn(I.gear, 'tab', `data-v="more" aria-label="${tr('Satchel')}"`) })}
+  ${header(tr('My Hoard'), { eyebrow: new Date().toLocaleDateString(loc(), { weekday: 'long', day: 'numeric', month: 'long' }) + (travelCur() ? ` · ${tr('abroad in {c}', { c: travelCur() })}` : ''), right: iconBtn(I.gear, 'tab', `data-v="more" aria-label="${tr('Satchel')}"`) })}
   <section class="hero">
     <div class="hero-sky" aria-hidden="true"><i class="orb"></i><i class="s1"></i><i class="s2"></i><i class="s3"></i><i class="s4"></i></div>
     <div class="hero-forest" aria-hidden="true"></div>
@@ -147,6 +155,7 @@ export function vHome() {
       <div class="hero-txt">
         <div class="hero-top">${tr('Gold spent in {m}', { m: mon(mk) })}</div>
         <div class="hero-amt">${fmtT(m.spent)}</div>
+        ${fxNote(monthTx(mk), 'fx-note hero-fx')}
         ${chg != null ? `<span class="hero-chg ${chg <= 0 ? 'good' : 'bad'}">${chgTxt}</span>` : ''}
       </div>
       ${dragonScene()}
@@ -198,10 +207,22 @@ function filteredTx() {
   if (u.filter.month) list = list.filter(t => t.date.startsWith(u.filter.month));
   if (u.filter.cat) list = list.filter(t => t.categoryId === u.filter.cat);
   if (u.filter.acct) list = list.filter(t => t.accountId === u.filter.acct);
+  if (u.filter.cur) list = list.filter(t => t.currency === u.filter.cur);
+  // Amount range: in the chosen currency's original amounts when a currency is picked,
+  // otherwise in the default currency (so entries in any currency can be compared).
+  const min = u.filter.min === '' || u.filter.min == null ? null : +u.filter.min;
+  const max = u.filter.max === '' || u.filter.max == null ? null : +u.filter.max;
+  if (min != null || max != null) {
+    const amt = t => (u.filter.cur ? +t.amount || 0 : toDisp(eurOf(t)));
+    list = list.filter(t => { const a = amt(t); return (min == null || a >= min - 0.005) && (max == null || a <= max + 0.005); });
+  }
   if (u.search.trim()) {
     const q = u.search.trim().toLowerCase();
-    list = list.filter(t => (t.note || '').toLowerCase().includes(q) || cat(t.categoryId).name.toLowerCase().includes(q)
-      || ((acct(t.accountId) || {}).name || '').toLowerCase().includes(q) || String(t.amount).includes(q) || t.currency.toLowerCase() === q);
+    // Notes match anywhere; category, purse and journey names only from the start of a word,
+    // so "rent" finds the rent entries and not everything paid from a purse called "Current".
+    const word = new RegExp('(^|[^\\p{L}\\p{N}])' + q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'u');
+    list = list.filter(t => (t.note || '').toLowerCase().includes(q) || word.test(cat(t.categoryId).name.toLowerCase())
+      || word.test(((acct(t.accountId) || {}).name || '').toLowerCase()) || word.test(((trip(t.tripId) || {}).name || '').toLowerCase()) || String(t.amount).includes(q) || t.currency.toLowerCase() === q);
   }
   return list;
 }
@@ -210,12 +231,12 @@ export function vTxList() {
   if (!list.length) return S.tx.some(t => t.type === 'expense') ? empty('map', tr('Nothing found'), tr('Try a different search or filter.')) : empty('scroll', tr('The ledger is blank'), tr('Tap the gold coin to record your first expense.'));
   const out = [];
   const spent = list.reduce((a, t) => a + eurOf(t), 0);
-  out.push(`<div class="list-sum muted small">${tn(list.length, '{n} expense', '{n} expenses')} · ${fmtT(spent)}</div>`);
+  out.push(`<div class="list-sum muted small">${tn(list.length, '{n} expense', '{n} expenses')} · ${fmtT(spent)}${fxNote(list)}</div>`);
   let shown = 0, curDate = null, group = [];
   const flush = () => {
     if (!group.length) return;
     const sum = group.reduce((a, t) => a + eurOf(t), 0);
-    out.push(`<section class="card day"><div class="day-h"><b>${dayLabel(curDate)}</b><span>${fmtT(sum)}</span></div>${group.map(txRow).join('')}</section>`);
+    out.push(`<section class="card day"><div class="day-h"><b>${dayLabel(curDate)}</b><span>${fmtT(sum)}${fxNote(group)}</span></div>${group.map(txRow).join('')}</section>`);
     group = [];
   };
   for (const t of list) {
@@ -227,11 +248,19 @@ export function vTxList() {
   if (list.length > shown) out.push(`<button class="btn-secondary" data-a="moreTx">${tr('Turn the page ({n} more)', { n: list.length - shown })}</button>`);
   return out.join('');
 }
+// e.g. "€20 – €50", "≥ $100", "≤ £15". Empty when no amount range is set.
+function amtRangeLabel(f) {
+  const has = v => v !== '' && v != null;
+  if (!has(f.min) && !has(f.max)) return '';
+  const c = f.cur || dispCur(), m = v => money(+v, c, Number.isInteger(+v) ? { whole: true } : {});
+  if (has(f.min) && has(f.max)) return `${m(f.min)} – ${m(f.max)}`;
+  return has(f.min) ? `≥ ${m(f.min)}` : `≤ ${m(f.max)}`;
+}
 export function vTx() {
   const f = S.ui.filter;
-  const active = [f.month && monthName(f.month, 'short'), f.cat && cat(f.cat).name, f.acct && (acct(f.acct) || {}).name].filter(Boolean);
+  const active = [f.month && monthName(f.month, 'short'), f.cat && cat(f.cat).name, f.acct && (acct(f.acct) || {}).name, f.cur, amtRangeLabel(f)].filter(Boolean);
   return `${header(tr('Ledger'), { right: iconBtn(I.filter, 'openFilter', `aria-label="${tr('Filter')}"`, active.length > 0) })}
-  <div class="search">${I.search}<input id="txSearch" type="search" placeholder="${tr('Search the ledger…')}" value="${esc(S.ui.search)}" autocomplete="off"></div>
+  <div class="search">${I.search}<input id="txSearch" type="search" placeholder="${tr('Search notes, amounts, categories…')}" value="${esc(S.ui.search)}" autocomplete="off"></div>
   ${active.length ? `<div class="chips">${active.map(a => `<span class="fchip">${esc(a)}</span>`).join('')}<button class="txt-btn" data-a="clearFilter">${tr('Clear')}</button></div>` : ''}
   <div id="txList">${vTxList()}</div>`;
 }
@@ -241,7 +270,8 @@ export function vTx() {
 // =====================================================================
 export function vBudgets() {
   const mk = S.ui.budgetMonth || curMonth(), isCur = mk === curMonth();
-  const m = monthStats(mk), B = totalBudgetEUR(), hasB = hasBudget(), mode = S.settings.budget.mode;
+  const m = monthStats(mk), B = totalBudgetEUR(mk), hasB = hasBudget(mk), mode = budgetFor(mk).mode;
+  const src = budgetSource(mk), from = src && src !== mk && src !== '0000-00' ? ' · ' + tr('since {m}', { m: monthName(src, 'short') }) : '';
   const dim = daysInMonth(mk), dayN = isCur ? +today().slice(8) : dim;
   const left = B - m.spent, used = B > 0 ? m.spent / B : 0;
   const barColor = used > 1 ? 'var(--red)' : used > 0.85 ? 'var(--orange)' : 'var(--green)';
@@ -249,18 +279,18 @@ export function vBudgets() {
 
   let top;
   if (!hasB) {
-    top = `<section class="card">${empty('chest', tr('No coffer set'), tr('Set one total monthly budget, or a limit for each category.'), `<button class="btn-primary" data-a="editBudget">${tr('Fill the coffer')}</button>`)}</section>`;
+    top = `<section class="card">${empty('chest', tr('No coffer set'), tr('Set one total monthly budget, or a limit for each category.'), `<button class="btn-primary" data-a="editBudget" data-v="${mk}">${tr('Fill the coffer')}</button>`)}</section>`;
   } else {
     top = `<section class="card budget-card">
-      <div class="row-sb"><span class="muted">${tr('Monthly coffer')}${mode === 'category' ? ' · ' + tr('by category') : ''}</span><button class="txt-btn" data-a="editBudget">${tr('Edit')}</button></div>
+      <div class="row-sb"><span class="muted">${isCur ? tr('Monthly coffer') : tr('Coffer for {m}', { m: mon(mk) })}${mode === 'category' ? ' · ' + tr('by category') : ''}${src === mk && !isCur ? ' · ' + tr('set for this month') : from}</span><button class="txt-btn" data-a="editBudget" data-v="${mk}">${tr('Edit')}</button></div>
       <div class="row-sb baseline"><span class="big">${fmtT(B, { whole: true })}</span><span class="${left >= 0 ? 'g' : 'r'} strong">${fmtT(Math.abs(left))} ${left >= 0 ? tr('left') : tr('over')}</span></div>
       ${bar(used * 100, barColor)}
-      <div class="row-sb muted small"><span>${tr('Spent {a}', { a: fmtT(m.spent) })}</span><span>${Math.round(used * 100)}%${isCur ? ' · ' + tr('day {d} of {n}', { d: dayN, n: dim }) : ''}</span></div>
+      <div class="row-sb muted small"><span>${tr('Spent {a}', { a: fmtT(m.spent) })}${fxNote(monthTx(mk))}</span><span>${Math.round(used * 100)}%${isCur ? ' · ' + tr('day {d} of {n}', { d: dayN, n: dim }) : ''}</span></div>
     </section>`;
   }
 
   const spentBy = m.byCat;
-  let rows = catsOf('expense').map(c => ({ c, spent: spentBy[c.id] || 0, limit: catBudgetEUR(c.id) }));
+  let rows = catsOf('expense').map(c => ({ c, spent: spentBy[c.id] || 0, limit: catBudgetEUR(c.id, mk) }));
   if (spentBy['']) rows.push({ c: cat(''), spent: spentBy[''], limit: 0 });
   rows = rows.filter(r => r.spent > 0 || r.limit > 0).sort((a, b) => (b.limit ? b.spent / b.limit : 0) - (a.limit ? a.spent / a.limit : 0) || b.spent - a.spent);
   const catHtml = rows.length ? rows.map(({ c, spent, limit }) => {
@@ -336,10 +366,12 @@ export function vInsights() {
     groups: Array.from({ length: 12 }, (_, i) => [{ value: monthStats(`${y - 1}-${pad(i + 1)}`).spent, color: 'var(--bar2)' }, { value: monthStats(`${y}-${pad(i + 1)}`).spent, color: 'var(--blue)' }]),
     yFmt: yf, h: 160,
   });
+  // Each month is compared with its own coffer (dashed line per month).
   const B = totalBudgetEUR(), hasB = hasBudget();
   const m6 = Array.from({ length: 6 }, (_, i) => addMonthsKey(mk, i - 5));
-  const bva = barChart({ labels: m6.map(k => mon(k, 'short')), groups: m6.map(k => { const s = monthStats(k).spent; return [{ value: s, color: hasB && s > B ? 'var(--red)' : 'var(--green)' }]; }), ref: hasB ? B : null, yFmt: yf, h: 150 });
-  const catRows = hasB && S.settings.budget.mode === 'category'
+  const b6 = m6.map(k => hasBudget(k) ? totalBudgetEUR(k) : null);
+  const bva = barChart({ labels: m6.map(k => mon(k, 'short')), groups: m6.map((k, i) => { const s = monthStats(k).spent; return [{ value: s, color: b6[i] && s > b6[i] ? 'var(--red)' : 'var(--green)' }]; }), ref: b6.some(v => v) ? b6 : null, yFmt: yf, h: 150 });
+  const catRows = hasB && budgetFor().mode === 'category'
     ? catsOf('expense').filter(c => catBudgetEUR(c.id) > 0).map(c => { const s = monthStats(mk).byCat[c.id] || 0, l = catBudgetEUR(c.id); return `<div class="mini-row"><span class="mini-ic">${glyph(c)} ${esc(c.name)}</span><span class="${s > l ? 'r' : 'muted'}">${fmtT(s, { whole: true })} / ${fmtT(l, { whole: true })}</span></div>`; }).join('')
     : '';
   const catTotals = byCategory(m6[0] + '-01', mk + '-31');
@@ -425,11 +457,13 @@ export function vMore() {
     ${moreRow(I.budget, tr('Coffers'), tr('Monthly budgets'), 'editBudget', hasBudget() ? fmtT(totalBudgetEUR(), { whole: true }) : tr('Not set'))}
     ${moreRow(I.wallet, tr('Purses'), tr('Where the coin comes from'), 'push', String(S.accts.length), 'data-v="accounts"')}
     ${moreRow(I.tag, tr('Categories'), tr('Edit, add and recolour'), 'push', String(catsOf('expense').length), 'data-v="categories"')}
+    ${moreRow(I.journey, tr('Journeys'), tr('Tag expenses with a journey and export them'), 'push', activeTrip() ? esc(trip(activeTrip()).name) : String(trips().length || ''), 'data-v="trips"')}
   </section>
   <h2 class="sec">${tr('Preferences')}</h2>
   <section class="card list">
     <div class="mrow static"><span class="mic">${I.globe}</span><span class="grow"><span class="t1">${tr('Language')}</span></span>${seg([['en', 'English'], ['de', 'Deutsch']], lang(), 'lang', 'seg-sm')}</div>
-    ${moreRow(I.globe, tr('Coinage'), tr('Default and available currencies'), 'push', st.defaultCurrency, 'data-v="currencies"')}
+    ${moreRow(I.globe, tr('Coinage'), tr('Default, foreign and available currencies'), 'push', st.defaultCurrency, 'data-v="currencies"')}
+    ${toggleRow(I.journey, tr('Foreign coin') + (travelCur() ? ` · ${travelCur()}` : ''), tr('New expenses start in {t}. Totals stay in {d}.', { t: esc(st.travelCurrency || 'USD'), d: st.defaultCurrency }), 'travelOn', !!travelCur())}
     <div class="mrow static"><span class="mic">${I.moon}</span><span class="grow"><span class="t1">${tr('Time of day')}</span></span>${seg([['auto', tr('Auto')], ['light', tr('Day')], ['dark', tr('Night')]], st.theme, 'theme', 'seg-sm')}</div>
     ${toggleRow(I.eyeOff, tr('Joe Mode'), tr('Leaves fall over every total so you can spend guilt-free. Everything is still tracked and exported.'), 'joeMode', st.joeMode)}
     ${toggleRow(I.sound, tr('Sound effects'), tr('Tiny 8-bit chimes when coins drop'), 'sound', st.sound)}
@@ -442,8 +476,8 @@ export function vMore() {
   </section>
   <h2 class="sec">${tr('Chronicles & records')}</h2>
   <section class="card list">
-    ${moreRow(I.doc, tr('Monthly chronicles'), tr('PDF summary or CSV export (EUR)'), 'push', '', 'data-v="reports"')}
-    ${moreRow(I.up, tr('Import CSV exports'), tr('Bring back entries from CSVs — also from the plain Expenses app'), 'importCsv')}
+    ${moreRow(I.doc, tr('Monthly chronicles'), tr('PDF summary or CSV export ({c})', { c: st.defaultCurrency }), 'push', '', 'data-v="reports"')}
+    ${moreRow(I.up, tr('Import CSV exports'), tr('Monthly summary tables or the All data CSV — also from the plain Expenses app'), 'importCsv')}
     ${moreRow(I.down, tr('Back up all data'), tr('Save a .json scroll to Files / iCloud Drive'), 'backup')}
     ${moreRow(I.up, tr('Restore from backup'), tr('Replaces everything on this device'), 'restore')}
   </section>
@@ -479,7 +513,7 @@ function scheduledRows(dateFrom, dateTo) {
 }
 // Day cell: number + one small square.
 // filled = spent that day, red = more than the daily share of the coffer, hollow = something is scheduled.
-function dailyBudgetEUR(ds) { return hasBudget() ? totalBudgetEUR() / daysInMonth(ds.slice(0, 7)) : 0; }
+function dailyBudgetEUR(ds) { const mk = ds.slice(0, 7); return hasBudget(mk) ? totalBudgetEUR(mk) / daysInMonth(mk) : 0; }
 function dayCell(ds, spent, { t, sel, sched, action }) {
   const lim = dailyBudgetEUR(ds);
   const dot = spent > 0 ? (lim && spent > lim ? 'over' : 'spent') : (sched ? 'sched' : '');
@@ -495,7 +529,7 @@ const weekdays = () => `<div class="cal-grid wd">${tr('M,T,W,T,F,S,S').split(','
 export function vCalendar() {
   const mode = S.ui.calMode, t = today();
   let body = '', title = '', total = 0;
-  const exp = (f, to) => S.tx.filter(x => x.type === 'expense' && x.date >= f && x.date <= to);
+  const exp = (f, to) => S.tx.filter(x => x.type === 'expense' && x.date >= f && x.date <= to && counted(x));
   const dayHead = d => parseD(d).toLocaleDateString(loc(), { weekday: 'long', day: 'numeric' });
   if (mode === 'month') {
     const mk = S.ui.calMonth || curMonth();
@@ -519,7 +553,7 @@ export function vCalendar() {
   } else if (mode === 'week') {
     const ws = S.ui.calWeek || startOfWeek(t), we = addDays(ws, 6);
     const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i));
-    const per = days.map(d => S.tx.filter(x => x.type === 'expense' && x.date === d).reduce((a, x) => a + eurOf(x), 0));
+    const per = days.map(d => S.tx.filter(x => x.type === 'expense' && x.date === d && counted(x)).reduce((a, x) => a + eurOf(x), 0));
     const sched = new Set(S.recur.flatMap(r => occurrences(r, addDays(t, 1), we)));
     total = per.reduce((a, v) => a + v, 0);
     title = `${fmtDate(ws, { day: 'numeric', month: 'short' })} – ${fmtDate(we, { day: 'numeric', month: 'short' })}`;
@@ -530,11 +564,11 @@ export function vCalendar() {
   } else {
     const y = S.ui.calYear || +t.slice(0, 4);
     const months = Array.from({ length: 12 }, (_, i) => `${y}-${pad(i + 1)}`);
-    const per = months.map(k => monthStats(k).spent), B = hasBudget() ? totalBudgetEUR() : 0;
+    const per = months.map(k => monthStats(k).spent), Bs = months.map(k => hasBudget(k) ? totalBudgetEUR(k) : 0), B = Bs.some(v => v);
     total = per.reduce((a, v) => a + v, 0);
     const selM = S.ui.calSelMonth && S.ui.calSelMonth.startsWith(String(y)) ? S.ui.calSelMonth : (t.startsWith(String(y)) ? t.slice(0, 7) : `${y}-01`);
     title = String(y);
-    body = `<div class="cal-legend"><span><i class="dot spent"></i>${tr('Spent')}</span>${B ? `<span><i class="dot over"></i>${tr('Over coffer')}</span>` : ''}</div><div class="year-grid">${months.map((k, i) => `<button class="ymon${k === t.slice(0, 7) ? ' today' : ''}${k === selM ? ' sel' : ''}${k > t.slice(0, 7) ? ' fut' : ''}" data-a="calSelMonth" data-v="${k}"><b>${mon(k, 'short')}</b><small>${per[i] ? compactT(per[i]) : '–'}</small><i class="dot ${per[i] > 0 ? (B && per[i] > B ? 'over' : 'spent') : ''}"></i></button>`).join('')}</div>
+    body = `<div class="cal-legend"><span><i class="dot spent"></i>${tr('Spent')}</span>${B ? `<span><i class="dot over"></i>${tr('Over coffer')}</span>` : ''}</div><div class="year-grid">${months.map((k, i) => `<button class="ymon${k === t.slice(0, 7) ? ' today' : ''}${k === selM ? ' sel' : ''}${k > t.slice(0, 7) ? ' fut' : ''}" data-a="calSelMonth" data-v="${k}"><b>${mon(k, 'short')}</b><small>${per[i] ? compactT(per[i]) : '–'}</small><i class="dot ${per[i] > 0 ? (Bs[i] && per[i] > Bs[i] ? 'over' : 'spent') : ''}"></i></button>`).join('')}</div>
       <div class="cal-h">${monthName(selM)} · ${fmtT(per[+selM.slice(5) - 1])}</div>
       <section class="card">${catGroups(exp(selM + '-01', selM + '-31')) || `<div class="muted small pad">${tr('No coin spent this month.')}</div>`}</section>`;
   }
@@ -547,8 +581,8 @@ export function vCalendar() {
 
 export function vSubs() {
   const act = S.recur.filter(r => r.active && r.type === 'expense');
-  const monthly = act.reduce((a, r) => a + monthlyEquivalentEUR(r), 0);
-  const subsMonthly = act.filter(r => r.isSub).reduce((a, r) => a + monthlyEquivalentEUR(r), 0);
+  const monthly = act.filter(counted).reduce((a, r) => a + monthlyEquivalentEUR(r), 0);
+  const subsMonthly = act.filter(r => r.isSub && counted(r)).reduce((a, r) => a + monthlyEquivalentEUR(r), 0);
   const row = r => {
     const c = cat(r.categoryId);
     return `<button class="row${r.active ? '' : ' paused'}" data-a="editRecurring" data-id="${r.id}">${icon(c)}<span class="grow"><span class="t1">${esc(r.name)}</span><span class="t2">${freqLabel(r.frequency)} · ${r.active ? tr('next {d}', { d: fmtDate(r.nextDate, { day: 'numeric', month: 'short' }) }) : tr('paused')}</span></span>
@@ -609,7 +643,24 @@ export function vCategories() {
   const type = 'expense';
   return `${header(tr('Categories'), { back: true, right: iconBtn(I.plus, 'newCategory', `aria-label="${tr('Add category')}"`) })}
   <section class="card">${catsOf(type).map(c => { const n = S.tx.filter(t => t.categoryId === c.id).length;
-    return `<button class="row" data-a="editCategory" data-id="${c.id}">${icon(c)}<span class="grow"><span class="t1">${esc(c.name)}</span><span class="t2">${tn(n, '{n} expense', '{n} expenses')}${catBudgetEUR(c.id) ? ' · ' + tr('limit {a}', { a: fmtT(catBudgetEUR(c.id), { whole: true }) }) : ''}</span></span>${I.chevR}</button>`; }).join('')}</section>`;
+    return `<button class="row" data-a="editCategory" data-id="${c.id}">${icon(c)}<span class="grow"><span class="t1">${esc(c.name)}</span><span class="t2">${tn(n, '{n} expense', '{n} expenses')}${c.excluded ? ' · ' + tr('not counted in spending') : ''}${catBudgetEUR(c.id) ? ' · ' + tr('limit {a}', { a: fmtT(catBudgetEUR(c.id), { whole: true }) }) : ''}</span></span>${I.chevR}</button>`; }).join('')}</section>`;
+}
+
+// Dates a list of expenses covers, e.g. "3 – 12 Jul 2026".
+export function dateSpan(list) {
+  if (!list.length) return '';
+  const a = list[0].date, b = list[list.length - 1].date;
+  if (a === b) return fmtDate(a);
+  const sameYear = a.slice(0, 4) === b.slice(0, 4);
+  return `${fmtDate(a, sameYear ? { day: 'numeric', month: 'short' } : undefined)} – ${fmtDate(b)}`;
+}
+export function vTrips() {
+  const list = trips(), cur = activeTrip();
+  return `${header(tr('Journeys'), { back: true, right: iconBtn(I.plus, 'newTrip', `aria-label="${tr('Add journey')}"`) })}
+  <p class="hint">${tr('Tag expenses with a journey to keep them together, then export just that journey as a CSV or PDF chronicle. Pick a current journey and new expenses are tagged with it until you turn it off. This works alongside the foreign coin.')}</p>
+  ${list.length ? `<section class="card">${list.map(trp => { const tx = tripTx(trp.id), sum = tx.reduce((a, t) => a + eurOf(t), 0);
+    return `<button class="row" data-a="editTrip" data-id="${trp.id}"><span class="ic" style="--c:#3fa7a0">${tripGlyph(trp)}</span><span class="grow"><span class="t1">${esc(trp.name)}${trp.id === cur ? ` <span class="cnt">${tr('current')}</span>` : ''}</span><span class="t2">${tn(tx.length, '{n} expense', '{n} expenses')}${tx.length ? ' · ' + dateSpan(tx) : ''}</span></span><span class="amt"><span>${fmtT(sum)}</span></span>${I.chevR}</button>`; }).join('')}</section>`
+    : `<section class="card">${empty('map', tr('No journeys yet'), tr('Add a journey, then pick it when you record an expense.'), `<button class="btn-primary" data-a="newTrip">${tr('Add journey')}</button>`)}</section>`}`;
 }
 
 export function vCurrencies() {
@@ -619,7 +670,13 @@ export function vCurrencies() {
   <section class="card list">
     <label class="field"><span>${tr('Default coin')}</span><select data-change="defaultCurrency">${st.currencies.map(c => `<option value="${c}" ${c === st.defaultCurrency ? 'selected' : ''}>${c} · ${esc(curName(c))}</option>`).join('')}</select></label>
   </section>
-  <p class="hint">${tr('Everything is shown in your default coin. Behind the scenes each entry is also stored in EUR using the exchange rate of its date, and CSV exports are in EUR.')}</p>
+  <p class="hint">${tr('Everything is shown in your default coin, including PDF chronicles and monthly summary CSVs, and monthly summary tables you import are read in it too. Behind the scenes each entry is also stored in EUR using the exchange rate of its date. The All data CSV always stays in EUR, so it restores exactly.')}</p>
+  <h2 class="sec">${tr('Travelling')}</h2>
+  <section class="card list">
+    <label class="field"><span>${tr('Foreign coin')}</span><input type="checkbox" class="switch" data-change="travelOn" ${travelCur() ? 'checked' : ''}></label>
+    <label class="field"><span>${tr('Coin')}</span><select data-change="travelCurrency">${st.currencies.filter(c => c !== st.defaultCurrency).map(c => `<option value="${c}" ${c === st.travelCurrency ? 'selected' : ''}>${c} · ${esc(curName(c))}</option>`).join('')}</select></label>
+  </section>
+  <p class="hint">${tr("While it's on, new expenses start in the foreign coin. Totals, coffers and chronicles stay in {d}, with a small note of the amounts you recorded in other currencies. Each expense keeps its original amount for good, so the notes stay after you turn this off or switch to another coin.", { d: st.defaultCurrency })}</p>
   <h2 class="sec">${tr('Available when adding')}</h2>
   <div class="search">${I.search}<input id="curSearch" type="search" placeholder="${tr('Search currencies…')}" value="${esc(S.ui.curSearch)}"></div>
   <section class="card" id="curList">${list.map(([c, n]) => { const on = st.currencies.includes(c); const r = rate(c);
@@ -635,18 +692,26 @@ export function vReports() {
   return `${header(tr('Chronicles'), { back: true })}
   <section class="card list"><label class="field"><span>${tr('Month')}</span><select data-change="reportMonth">${months.map(k => `<option value="${k}" ${k === mk ? 'selected' : ''}>${monthName(k)}</option>`).join('')}</select></label></section>
   <section class="card">
-    <div class="ov"><div><span class="muted small">${tr('Spent')}</span><b>${fmtT(m.spent, { whole: true })}</b></div><div><span class="muted small">${tr('Per day')}</span><b>${fmtT(m.spent / days)}</b></div><div><span class="muted small">${tr('Expenses')}</span><b>${m.count}</b></div></div>
+    <div class="ov"><div><span class="muted small">${tr('Spent')}</span><b>${fmtT(m.spent, { whole: true })}</b>${fxNote(monthTx(mk))}</div><div><span class="muted small">${tr('Per day')}</span><b>${fmtT(m.spent / days)}</b></div><div><span class="muted small">${tr('Expenses')}</span><b>${m.count}</b></div></div>
   </section>
   <button class="btn-primary" data-a="makePdf" data-v="${mk}">${I.doc} ${tr('Write PDF chronicle')}</button>
   <button class="btn-secondary" data-a="makeCsv" data-v="${mk}">${I.down} ${tr('Monthly summary CSV')}</button>
-  <p class="hint">${tr("The PDF chronicle covers spending, coffer, categories and daily pattern, then lists the biggest expenses and every expense by date. The monthly summary CSV has one column per category and a single row with {m}'s totals in EUR.", { m: monthName(mk) })}</p>
-  <h2 class="sec">${tr('All expenses')}</h2>
-  <button class="btn-secondary" data-a="makeAllCsv">${I.down} ${tr('All expenses CSV')}</button>
-  <p class="hint">${tr('Every expense ever recorded, one per row (date, amount in EUR, category, description, purse, original amount and currency). This is the best file to keep as a backup — importing it under Satchel → Import CSV exports brings everything back exactly. Monthly summary CSVs can be imported too, as one entry per category per month.')}</p>`;
+  <p class="hint">${tr("The PDF chronicle covers spending, coffer, categories and daily pattern, then lists the biggest expenses and every expense by date. The monthly summary CSV has a Month column, one column per category and a single row with {m}'s totals in {c}. Amounts recorded in other currencies are shown in the PDF as small notes; the CSV only has {c}.", { m: monthName(mk), c: S.settings.defaultCurrency })}</p>
+  ${trips().length ? `<h2 class="sec">${tr('Journeys')}</h2>
+  <section class="card list"><label class="field"><span>${tr('Journey')}</span><select id="reportTrip" data-change="reportTrip">${trips().map(trp => `<option value="${trp.id}" ${trp.id === (S.ui.reportTrip || activeTrip()) ? 'selected' : ''}>${esc(tripEmoji(trp))} ${esc(trp.name)}</option>`).join('')}</select></label></section>
+  <button class="btn-secondary" data-a="makeTripPdf">${I.doc} ${tr('Journey PDF chronicle')}</button>
+  <button class="btn-secondary" data-a="makeTripCsv">${I.down} ${tr('Journey expenses CSV')}</button>
+  <p class="hint">${tr('Only the expenses tagged with that journey, whatever month they are in. Amounts are in {c}, with the amount and coin each one was recorded in.', { c: S.settings.defaultCurrency })}</p>` : ''}
+  <h2 class="sec">${tr('All months')}</h2>
+  <button class="btn-secondary" data-a="makeMonthsCsv">${I.down} ${tr('Monthly summary CSV, all months')}</button>
+  <p class="hint">${tr('The same table with one row per month, from your first expense until this month. You can fill in this table for past months (amounts in {c}) and import it under Satchel → Import CSV exports: each filled cell becomes one entry for that category, dated the last day of the month.', { c: S.settings.defaultCurrency })}</p>
+  <h2 class="sec">${tr('All data')}</h2>
+  <button class="btn-secondary" data-a="makeAllCsv">${I.down} ${tr('All data CSV')}</button>
+  <p class="hint">${tr('Everything in the hoard in one scroll. First every expense ever recorded, one per row (date, amount in EUR, category, description, purse, original amount and currency, journey and guild due), then a table each for tithes & dues, journeys, categories, purses, coffers, treasure quests and settings. This is the best file to keep as a backup — importing it under Satchel → Import CSV exports brings everything back.')}</p>`;
 }
 
 export function renderPage(p) {
-  return ({ calendar: vCalendar, subs: vSubs, goals: vGoals, accounts: vAccounts, categories: vCategories, currencies: vCurrencies, reports: vReports }[p] || vHome)();
+  return ({ calendar: vCalendar, subs: vSubs, goals: vGoals, accounts: vAccounts, categories: vCategories, currencies: vCurrencies, reports: vReports, trips: vTrips }[p] || vHome)();
 }
 export function renderTab(t) {
   return ({ home: vHome, tx: vTx, budgets: vBudgets, insights: vInsights, more: vMore }[t] || vHome)();
@@ -662,6 +727,7 @@ const curOptions = (sel) => {
 };
 const acctOptions = sel => accounts().map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.icon)} ${esc(a.name)}</option>`).join('');
 const catChips = (type, sel, action = 'pickCat') => `<div class="cat-grid">${catsOf(type).map(c => `<button type="button" class="chip${c.id === sel ? ' on' : ''}" data-a="${action}" data-id="${c.id}" style="${tint(c.color)}"><span class="chip-ic">${glyph(c)}</span><small>${esc(c.name)}</small></button>`).join('')}</div>`;
+const tripOptions = sel => `<option value="">${tr('No journey')}</option>${trips().map(trp => `<option value="${trp.id}" ${trp.id === sel ? 'selected' : ''}>${esc(tripEmoji(trp))} ${esc(trp.name)}</option>`).join('')}`;
 const amtVal = v => (v || v === 0) && v !== '' ? String(v) : '';
 const spritePicker = (sel, list = ITEM_SPRITES) => `<div class="sprite-grid">${list.map(n => `<button type="button" class="spr${n === sel ? ' on' : ''}" data-a="pickSprite" data-v="${n}" aria-label="${n}">${px(n)}</button>`).join('')}</div>
   <input type="hidden" name="sprite" value="${esc(sel || '')}">`;
@@ -677,19 +743,24 @@ export function sTx(d) {
   <div class="card list form">
     <label class="field"><span>${tr('Date')}</span><input type="date" name="date" value="${d.date}" data-change="convHint"></label>
     <label class="field"><span>${tr('Purse')}</span><select name="accountId">${acctOptions(d.accountId)}</select></label>
+    ${trips().length || d.tripId ? `<label class="field"><span>${tr('Journey')}</span><select name="tripId">${tripOptions(d.tripId)}</select></label>` : ''}
     <label class="field"><span>${tr('Note')}</span><input name="note" placeholder="${tr('e.g. The Prancing Pig, market')}" value="${esc(d.note || '')}" autocomplete="off"></label>
     ${!d.id ? `<label class="field"><span>${tr('Repeat')}</span><select name="repeat" data-change="repeat">${freqOptions('never', true)}</select></label>
     <label class="field sub-row" hidden><span>${tr("It's a guild due (subscription)")}</span><input type="checkbox" name="isSub" class="switch"></label>` : ''}
   </div>
-  ${d.id && d.rate && d.currency !== 'EUR' ? `<p class="hint">${tr('Stored as {e} · 1 EUR = {r} {c} ({d})', { e: money(d.eur || 0, 'EUR'), r: d.rate, c: d.currency, d: d.rateDate || d.date })}</p>` : ''}
+  ${d.id && d.rate && d.currency !== dispCur() && typeof d.eur === 'number' ? `<p class="hint">${tr('Counts as {a}', { a: fmtE(d.eur) })}${d.currency !== 'EUR' ? ' · ' + tr('1 EUR = {r} {c} ({d})', { r: d.rate, c: d.currency, d: d.rateDate || d.date }) : ''}</p>` : ''}
   <button class="btn-primary" data-a="saveTx">${d.id ? tr('Save changes') : tr('Add to ledger')}</button>
   ${d.id ? `<button class="btn-danger" data-a="deleteTx">${I.trash} ${tr('Strike from ledger')}</button>` : ''}`;
 }
 
-export function sBudget() {
-  const b = S.settings.budget, dc = dispCur();
+export function sBudget(mk = curMonth()) {
+  const b = budgetFor(mk), dc = dispCur(), isCur = mk === curMonth(), src = budgetSource(mk);
   const conv = v => { const n = +v || 0; if (!n) return ''; return Math.round(eurToCur(curToEur(n, b.currency), dc) * 100) / 100; };
-  return `${sheetHead(tr('Monthly coffer'))}
+  const when = isCur
+    ? tr('Applies to {m} and the months after it until you change it. Earlier months keep their own coffers.', { m: mon(mk) })
+    : tr('Only changes {m}. Other months keep their own coffers.', { m: monthName(mk) });
+  return `${sheetHead(isCur ? tr('Monthly coffer') : tr('Coffer · {m}', { m: monthName(mk) }))}
+  <p class="hint">${when}</p>
   ${seg([['total', tr('One total')], ['category', tr('Per category')]], b.mode, 'budgetMode', 'seg-wide')}
   <div id="budTotal" ${b.mode === 'total' ? '' : 'hidden'}>
     <p class="hint">${tr('One limit for all your spending each month.')}</p>
@@ -697,10 +768,11 @@ export function sBudget() {
   </div>
   <div id="budCats" ${b.mode === 'category' ? '' : 'hidden'}>
     <p class="hint">${tr('Set a limit for the categories you care about. Your monthly coffer is the sum. Leave others empty.')}</p>
-    <div class="card list form">${catsOf('expense').map(c => `<label class="field"><span class="fl-ic">${glyph(c)} ${esc(c.name)}</span><input class="num" inputmode="decimal" data-cat="${c.id}" placeholder="—" value="${conv(b.perCategory[c.id])}"><em>${dc}</em></label>`).join('')}</div>
+    <div class="card list form">${catsOf('expense').filter(c => !c.excluded).map(c => `<label class="field"><span class="fl-ic">${glyph(c)} ${esc(c.name)}</span><input class="num" inputmode="decimal" data-cat="${c.id}" placeholder="—" value="${conv((b.perCategory || {})[c.id])}"><em>${dc}</em></label>`).join('')}</div>
   </div>
   <button class="btn-primary" data-a="saveBudget">${tr('Seal the coffer')}</button>
-  ${hasBudget() ? `<button class="btn-danger" data-a="clearBudget">${tr('Remove coffer')}</button>` : ''}`;
+  ${src === mk && budgetSource(addMonthsKey(mk, -1)) ? `<button class="btn-secondary" data-a="inheritBudget">${tr("Use {m}'s coffer", { m: mon(addMonthsKey(mk, -1)) })}</button>` : ''}
+  ${hasBudget(mk) ? `<button class="btn-danger" data-a="clearBudget">${isCur ? tr('Remove coffer') : tr('Remove coffer for {m}', { m: mon(mk) })}</button>` : ''}`;
 }
 
 export function sRecurring(d) {
@@ -758,6 +830,26 @@ export function sAccount(d) {
   ${d.id ? `<button class="btn-danger" data-a="deleteAccount">${tr('Delete purse')}</button>` : ''}`;
 }
 
+const TRIP_SPRITES = ['map', 'boat', 'horseshoe', 'castle', 'house', 'mushroom', 'flower', 'apple', 'ale', 'crown', 'gem', 'sword', 'tome', 'paw', 'wand', 'key'];
+export function sTrip(d) {
+  const tx = d.id ? tripTx(d.id) : [], sum = tx.reduce((a, t) => a + eurOf(t), 0);
+  return `${sheetHead(d.id ? tr('Edit journey') : tr('New journey'))}
+  <div class="cat-preview"><span class="ic big" style="--c:#3fa7a0" id="catPrev">${tripGlyph(d)}</span></div>
+  ${spritePicker(d.sprite, TRIP_SPRITES)}
+  <div class="card list form">
+    <label class="field"><span>${tr('Name')}</span><input name="name" placeholder="${tr('e.g. Lisbon 2026')}" value="${esc(d.name || '')}" autocomplete="off"></label>
+    <label class="field"><span>${tr('…or an emoji')}</span><input name="icon" class="num" maxlength="4" value="${esc(d.icon || '🗺️')}"></label>
+    <label class="field"><span>${tr('Current journey')}</span><input type="checkbox" name="isActive" class="switch" ${d.id ? (activeTrip() === d.id ? 'checked' : '') : 'checked'}></label>
+  </div>
+  <p class="hint">${tr('While this is the current journey, new expenses are tagged with it. You can always change the journey on an expense.')}</p>
+  <button class="btn-primary" data-a="saveTrip">${d.id ? tr('Save') : tr('Set out')}</button>
+  ${d.id ? `${tx.length ? `<h2 class="sec">${tr('Export')}</h2>
+  <p class="hint">${tn(tx.length, '{n} expense', '{n} expenses')} · ${dateSpan(tx)} · ${fmtT(sum)}</p>
+  <button class="btn-secondary" data-a="makeTripPdf" data-id="${d.id}">${I.doc} ${tr('Journey PDF chronicle')}</button>
+  <button class="btn-secondary" data-a="makeTripCsv" data-id="${d.id}">${I.down} ${tr('Journey expenses CSV')}</button>` : ''}
+  <button class="btn-danger" data-a="deleteTrip">${tr('Delete journey')}</button>` : ''}`;
+}
+
 export function sCategory(d) {
   return `${sheetHead(d.id ? tr('Edit category') : tr('New category'))}
   <div class="cat-preview"><span class="ic big" style="${tint(d.color)}" id="catPrev">${glyph(d)}</span></div>
@@ -765,8 +857,9 @@ export function sCategory(d) {
   <div class="card list form">
     <label class="field"><span>${tr('Name')}</span><input name="name" value="${esc(d.name || '')}" placeholder="${tr('e.g. Dragon food')}" maxlength="14"></label>
     <label class="field"><span>${tr('…or an emoji')}</span><input name="icon" class="num" maxlength="4" value="${esc(d.icon || '🏷️')}"></label>
+    <label class="field"><span>${tr('Count in spending')}</span><input type="checkbox" name="counted" class="switch" ${d.excluded ? '' : 'checked'}></label>
   </div>
-  <p class="hint">${tr('Keep it to one short word so it fits on the category button.')}</p>
+  <p class="hint">${tr('Keep it to one short word so it fits on the category button.')} ${tr("Turn off “Count in spending” for things like rent or transfers you don't want in your monthly spending. They stay in your ledger and in every CSV and PDF export, but are left out of totals, charts and coffers.")}</p>
   <div class="swatches">${PALETTE.map(c => `<button type="button" class="sw${c === d.color ? ' on' : ''}" style="background:${c}" data-a="pickColor" data-v="${c}" aria-label="${c}"></button>`).join('')}</div>
   <input type="hidden" name="color" value="${d.color}">
   <button class="btn-primary" data-a="saveCategory">${d.id ? tr('Save') : tr('Add category')}</button>
@@ -776,12 +869,17 @@ export function sCategory(d) {
 export function sFilter() {
   const f = S.ui.filter;
   const months = [...new Set(S.tx.filter(t => t.type === 'expense').map(t => t.date.slice(0, 7)))].sort().reverse();
+  const curs = [...new Set([...S.tx.filter(t => t.type === 'expense').map(t => t.currency), f.cur].filter(Boolean))].sort();
   return `${sheetHead(tr('Filter'))}
   <div class="card list form">
     <label class="field"><span>${tr('Month')}</span><select name="month"><option value="">${tr('All time')}</option>${months.map(k => `<option value="${k}" ${k === f.month ? 'selected' : ''}>${monthName(k)}</option>`).join('')}</select></label>
     <label class="field"><span>${tr('Category')}</span><select name="cat"><option value="">${tr('All categories')}</option>${catsOf('expense').map(c => `<option value="${c.id}" ${c.id === f.cat ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('')}</select></label>
     <label class="field"><span>${tr('Purse')}</span><select name="acct"><option value="">${tr('All purses')}</option>${acctOptions(f.acct)}</select></label>
+    <label class="field"><span>${tr('Coin')}</span><select name="cur"><option value="">${tr('All currencies')}</option>${curs.map(c => `<option value="${c}" ${c === f.cur ? 'selected' : ''}>${c} · ${esc(curName(c))}</option>`).join('')}</select></label>
+    <label class="field"><span>${tr('Min amount')}</span><input class="num" name="min" inputmode="decimal" placeholder="—" value="${esc(f.min ?? '')}" autocomplete="off"></label>
+    <label class="field"><span>${tr('Max amount')}</span><input class="num" name="max" inputmode="decimal" placeholder="—" value="${esc(f.max ?? '')}" autocomplete="off"></label>
   </div>
+  <p class="hint">${tr('Amounts are in {c}, your default coin. With a coin picked, they are in that coin and match what was typed in.', { c: dispCur() })}</p>
   <button class="btn-primary" data-a="applyFilter">${tr('Apply')}</button>
   <button class="btn-secondary" data-a="clearFilter">${tr('Reset filters')}</button>`;
 }
@@ -794,13 +892,13 @@ export function sWelcome() {
     ${seg([['en', 'English'], ['de', 'Deutsch']], lang(), 'lang', 'seg-lang')}
     <p class="muted">${tr('A small dragon will guard your ledger. Your expenses stay on this iPhone — nothing is uploaded, so anyone else who opens this link finds an empty hoard.')}</p>
     <div class="card list form">
-      <label class="field"><span>${tr('Main coin')}</span><select name="cur">${CURRENCIES.map(([c, n]) => `<option value="${c}" ${c === 'GBP' ? 'selected' : ''}>${c} · ${esc(n)}</option>`).join('')}</select></label>
+      <label class="field"><span>${tr('Main coin')}</span><select name="cur">${CURRENCIES.map(([c, n]) => `<option value="${c}" ${c === 'EUR' ? 'selected' : ''}>${c} · ${esc(n)}</option>`).join('')}</select></label>
       <label class="field"><span>${tr('Monthly coffer')}</span><input name="budget" class="num" inputmode="decimal" placeholder="${tr('optional')}"></label>
     </div>
     ${!standalone ? `<p class="hint">${tr('For the best experience: Safari → Share → <b>Add to Home Screen</b>, then open it from the icon. Data saved in a Safari tab is kept separately from the Home Screen app.')}</p>` : ''}
     <button class="btn-primary" data-a="finishWelcome">${tr('Begin the journey')}</button>
     <button class="btn-secondary" data-a="importCsv">${I.up} ${tr('Restore from CSV exports')}</button>
-    <p class="hint center">${tr('Coming from the plain Expenses app, or starting over? Pick your CSV files — expenses and any missing categories come back.')}</p>
+    <p class="hint center">${tr('Coming from the plain Expenses app, or starting over? Pick your All data CSV (or monthly CSV files) — expenses, guild dues, journeys, coffers and settings come back.')}</p>
   </div>`;
 }
 

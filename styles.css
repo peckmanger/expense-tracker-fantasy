@@ -597,3 +597,8 @@ label.mrow { cursor: pointer; }
 
 /* language switch on the welcome scroll */
 .seg-lang { max-width: 260px; margin: 6px auto 14px; }
+
+/* foreign coin: small notes of amounts recorded in other currencies */
+.fx-note { font-family: var(--serif); font-size: 12.5px; font-style: italic; font-weight: 400; color: var(--text2); margin-top: 2px; letter-spacing: 0; }
+.day-h span { text-align: right; }
+.hero-fx { color: var(--hero-label); margin: -4px 0 6px; text-shadow: 1px 1px 0 rgba(0, 0, 0, .4); }

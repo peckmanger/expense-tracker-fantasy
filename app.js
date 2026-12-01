@@ -4,23 +4,27 @@ import * as fx from './fx.js';
 import {
   S, defaults, load, saveSettings, upsert, remove, uid, today, curMonth, addMonthsKey, addDays, daysInMonth, monthName,
   fmtDate, parseAmount, round2, money, dispCur, fmtE, toDisp, curToEur, eurToCur, eurOf, cat, catsOf, accounts,
-  monthStats, byCategory, topN, hasBudget, totalBudgetEUR, catBudgetEUR, advance, monthlyEquivalentEUR, freqLabel, pad,
-  PALETTE, sortTx, acct, joeReset, importName, relabelDefaults, SPRITE_EMOJI,
+  monthStats, byCategory, topN, hasBudget, totalBudgetEUR, catBudgetEUR, budgetFor, setBudget, removeCatBudget, advance, monthlyEquivalentEUR, freqLabel, pad,
+  PALETTE, sortTx, acct, SHEET_HEAD, SHEET_TAIL, sheetKey, exportCur, exportCurSetting, toExport, fmtX, esc, rate, entryCur, foreignNote, monthTx,
+  trip, trips, tripTx, activeTrip, budgetPlan, joeReset, importName, relabelDefaults, SPRITE_EMOJI,
 } from './store.js';
 import { t as tr, tn, setLang, lang } from './i18n.js';
 import {
   renderTab, renderPage, tabBar, vTxList, sTx, sBudget, sRecurring, sGoal, sGoalAdd, sAccount, sCategory, sFilter,
-  sWelcome, sFileReady, I, glyph,
+  sWelcome, sFileReady, sTrip, dateSpan, I, glyph,
 } from './views.js';
-import { buildReportPDF } from './report.js';
+import { buildReportPDF, buildTripPDF } from './report.js';
 import { px } from './sprites.js';
 import * as magic from './magic.js';
 import * as game from './game.js';
 
 const $ = id => document.getElementById(id);
 const main = $('main'), tabbar = $('tabbar'), fab = $('fab'), sheetWrap = $('sheetWrap'), sheet = $('sheet'), toastEl = $('toast');
-let sheetKind = null, budgetMode = null, pendingFile = null, lastDay = today(), toastTimer = null, promptActive = false;
+let sheetKind = null, budgetMode = null, budgetMk = null, pendingFile = null, lastDay = today(), toastTimer = null, promptActive = false;
 let importFromWelcome = false;
+// The sheet is a <form> only for native field behaviour; never let it submit and reload the page.
+// (Done here rather than with onsubmit="" in index.html, which the Content-Security-Policy blocks.)
+sheet.addEventListener('submit', e => e.preventDefault());
 
 // Hidden picker for CSV imports (created here so index.html doesn't need to change).
 const csvInput = document.createElement('input');
@@ -77,10 +81,12 @@ function focusTop(input) {
 }
 const field = name => sheet.elements[name];
 const val = name => (field(name) ? field(name).value : '');
+// The pixel sprite whose emoji twin was typed in or imported (none for any other emoji).
+const spriteFor = emoji => (emoji && Object.keys(SPRITE_EMOJI).find(k => SPRITE_EMOJI[k] === emoji)) || '';
 
 function toast(title, { sub = '', actions = [], persist = false, art = '' } = {}) {
   clearTimeout(toastTimer);
-  toastEl.innerHTML = `${art ? `<span class="t-art">${px(art)}</span>` : ''}<span class="grow">${title}${sub ? `<small>${sub}</small>` : ''}</span>${actions.map(([l, a, alt]) => `<button class="tbtn${alt ? ' alt' : ''}" data-a="${a}">${l}</button>`).join('')}<button class="tx" data-a="toastClose" aria-label="Close">${I.x}</button>`;
+  toastEl.innerHTML = `${art ? `<span class="t-art">${px(art)}</span>` : ''}<span class="grow">${esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}</span>${actions.map(([l, a, alt]) => `<button class="tbtn${alt ? ' alt' : ''}" data-a="${esc(a)}">${esc(l)}</button>`).join('')}<button class="tx" data-a="toastClose" aria-label="${esc(tr('Close'))}">${I.x}</button>`;
   toastEl.hidden = false;
   if (!persist) toastTimer = setTimeout(hideToast, 2600);
 }
@@ -105,11 +111,8 @@ async function resolvePending() {
 function updateConvHint() {
   const el = $('convHint'); if (!el) return;
   const amt = parseAmount(val('amount')), cur = val('currency');
-  if (!amt || cur === 'EUR') { el.textContent = cur === 'EUR' ? '' : ' '; return; }
-  const eur = curToEur(amt, cur);
-  const parts = [`≈ ${money(eur, 'EUR')}`];
-  if (dispCur() !== 'EUR' && dispCur() !== cur) parts.push(fmtE(eur));
-  el.textContent = parts.join(' · ') + (val('date') && val('date') < today() ? ' · ' + tr('exact rate for that day is used on save') : '');
+  if (!amt || cur === dispCur()) { el.textContent = cur === dispCur() ? '' : ' '; return; }
+  el.textContent = `≈ ${fmtE(curToEur(amt, cur))}` + (val('date') && val('date') < today() ? ' · ' + tr('exact rate for that day is used on save') : '');
 }
 
 // ---------------------------------------------------------------- recurring
@@ -147,29 +150,120 @@ async function offerFile(blob, name) {
   }
   download(file);
 }
-const csvCell = v => { const s = String(v ?? ''); return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-const csvBlob = lines => new Blob(['﻿' + lines.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n'], { type: 'text/csv' });
+// Spreadsheet apps (Excel, Numbers, Google Sheets) treat text starting with = + - @ (or a tab/CR) as a
+// formula. Prefix such text with an apostrophe so it stays plain text. Plain numbers like -12.50 are left alone.
+const FORMULA_START = /^[=+\-@\t\r]/;
+const PLAIN_NUMBER = /^[+-]?\d+(\.\d+)?$/;
+const csvSafe = s => (FORMULA_START.test(s) && !PLAIN_NUMBER.test(s) ? "'" + s : s);
+const csvCell = v => { const s = csvSafe(String(v ?? '')); return /[",\n\r;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+const csvBlob = (lines, { bom = true } = {}) => new Blob([(bom ? '\uFEFF' : '') + lines.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n'], { type: 'text/csv' });
 const appFile = () => tr('Dragons-Hoard');
 const monthFileName = mk => `${appFile()}-${monthName(mk).replace(/\s+/g, '-')}.csv`;
 
-// Monthly summary: one column per category, one row with that month's sums (EUR), plus a Total.
+// Monthly summary sheet, matching the user's template: Month, the fixed categories through Sports,
+// any other categories, a column with an empty header (always there), then Subscription, Travel,
+// Housing Cost, Other. One row per month, amounts in the default currency, blank where nothing was spent.
+function sheetColumns() {
+  const slot = name => ({ name, ids: [] });
+  const head = new Map(SHEET_HEAD.map(n => [n.toLowerCase(), slot(n)]));
+  const tail = new Map(SHEET_TAIL.map(n => [n.toLowerCase(), slot(n)]));
+  const extra = new Map();
+  for (const c of catsOf('expense')) {
+    const k = sheetKey(c.name);
+    const col = head.get(k) || tail.get(k) || extra.get(k) || extra.set(k, slot(c.name.trim())).get(k);
+    col.ids.push(c.id);
+  }
+  return [...head.values(), ...extra.values(), slot(''), ...tail.values()];
+}
+function sheetLines(months) {
+  const cols = sheetColumns(), other = cols[cols.length - 1];
+  const known = new Set(cols.flatMap(c => c.ids));
+  const lines = [['Month', ...cols.map(c => c.name)]];
+  for (const mk of months) {
+    const { byCat } = monthStats(mk, true);
+    const extraSum = Object.entries(byCat).reduce((a, [id, v]) => known.has(id) ? a : a + v, 0); // deleted categories → Other
+    lines.push([monthName(mk), ...cols.map(c => {
+      const v = c.ids.reduce((a, id) => a + (byCat[id] || 0), 0) + (c === other ? extraSum : 0);
+      return c.name && round2(v) ? toExport(v).toFixed(2) : '';
+    })]);
+  }
+  return lines;
+}
 async function exportCsv(mk) {
   if (S.tx.some(t => t.date.startsWith(mk) && (t.ratePending || typeof t.eur !== 'number'))) await resolvePending();
-  const m = monthStats(mk);
-  const cols = catsOf('expense').map(c => [c.name, m.byCat[c.id] || 0]);
-  for (const [id, v] of Object.entries(m.byCat)) if (!catsOf('expense').some(c => c.id === id)) cols.push([cat(id).name, v]);
-  const head = [...cols.map(c => c[0]), 'Total'];
-  const row = [...cols.map(c => c[1].toFixed(2)), m.spent.toFixed(2)];
-  await offerFile(csvBlob([head, row]), monthFileName(mk));
+  const m = monthStats(mk, true);
+  await ensureExportRate();
+  await offerFile(csvBlob(sheetLines([mk]), { bom: false }), monthFileName(mk));
+  exportFallbackNote();
   return { count: m.count, spent: m.spent };
 }
-// Every expense ever recorded, one per row. This is the file that restores everything exactly.
+// Same sheet with every month from the first expense up to this month.
+async function exportMonthsCsv() {
+  if (S.tx.some(t => t.ratePending || typeof t.eur !== 'number')) await resolvePending();
+  const cm = curMonth();
+  let mk = S.tx.filter(t => t.type === 'expense').reduce((a, t) => t.date.slice(0, 7) < a ? t.date.slice(0, 7) : a, cm);
+  const months = [];
+  for (; mk <= cm; mk = addMonthsKey(mk, 1)) months.push(mk);
+  await ensureExportRate();
+  await offerFile(csvBlob(sheetLines(months), { bom: false }), `${appFile()}-${tr('Monthly-summary')}-${today()}.csv`);
+  exportFallbackNote();
+}
+// Everything in the app in one CSV, so it restores fully. Every expense comes first, one per row
+// (same columns as before plus Trip and Subscription), then one titled table per kind of data:
+// subscriptions & recurring, trips, categories, accounts, budgets, savings goals and settings.
+const yesNo = b => (b ? 'Yes' : 'No');
+const isYes = v => /^(y|yes|true|1|on)$/i.test(String(v || '').trim());
+const BUDGET_START = 'All months';
+const SETTING_ROWS = [
+  ['Default currency', st => st.defaultCurrency],
+  ['Travel currency', st => st.travelCurrency || ''],
+  ['Travel currency on', st => yesNo(st.travelOn)],
+  ['Currencies', st => (st.currencies || []).join(' ')],
+  ['Default account', st => (acct(st.defaultAccount) || {}).name || ''],
+  ['Current trip', st => (trip(st.activeTrip) || {}).name || ''],
+  ['Appearance', st => st.theme || 'auto'],
+  ['Joe Mode', st => yesNo(st.joeMode)],
+  ['Language', st => st.lang || 'en'],
+  ['Sound effects', st => yesNo(st.sound)],
+  ['Forest creatures', st => yesNo(st.ambient !== false)],
+];
+function allDataLines() {
+  const st = S.settings, recName = id => (S.recur.find(r => r.id === id) || {}).name || '';
+  const rows = S.tx.filter(t => t.type === 'expense').sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0));
+  const lines = [['Date', 'Amount (EUR)', 'Category', 'Description', 'Account', 'Original amount', 'Original currency', 'Trip', 'Subscription']];
+  for (const t of rows) lines.push([t.date, eurOf(t).toFixed(2), cat(t.categoryId).name, t.note || '', (acct(t.accountId) || {}).name || '', (+t.amount).toFixed(2), t.currency, (trip(t.tripId) || {}).name || '', t.recurringId ? recName(t.recurringId) : '']);
+  const section = (title, head, body) => { lines.push([], [title], head, ...body); };
+  section(SECTIONS.recur, ['Name', 'Amount', 'Currency', 'Frequency', 'Next date', 'Day', 'Category', 'Account', 'Subscription', 'Active'],
+    S.recur.filter(r => r.type !== 'income').map(r => [r.name, (+r.amount).toFixed(2), r.currency, freqLabel(r.frequency), r.nextDate, r.anchorDay || '', cat(r.categoryId).name, (acct(r.accountId) || {}).name || '', yesNo(r.isSub), yesNo(r.active)]));
+  section(SECTIONS.trips, ['Name', 'Icon', 'Current'], trips().map(trp => [trp.name, trp.icon || '', yesNo(trp.id === st.activeTrip)]));
+  section(SECTIONS.cats, ['Name', 'Icon', 'Colour', 'Count in spending'], catsOf('expense').map(c => [c.name, c.icon || '', c.color || '', yesNo(!c.excluded)]));
+  section(SECTIONS.accts, ['Name', 'Icon', 'Opening balance (EUR)', 'Default'], accounts().map(a => [a.name, a.icon || '', round2(a.openingEUR || 0).toFixed(2), yesNo(a.id === st.defaultAccount)]));
+  const budgetRows = [];
+  for (const [mk, b] of Object.entries(budgetPlan()).sort(([a], [c]) => a.localeCompare(c))) {
+    const from = mk === '0000-00' ? BUDGET_START : monthName(mk), type = b.mode === 'category' ? 'Per category' : 'Total';
+    budgetRows.push([from, type, '', (+b.total || 0).toFixed(2), b.currency || 'EUR']);
+    for (const [id, v] of Object.entries(b.perCategory || {})) if (S.cats.some(c => c.id === id)) budgetRows.push([from, type, cat(id).name, (+v || 0).toFixed(2), b.currency || 'EUR']);
+  }
+  section(SECTIONS.budgets, ['From month', 'Type', 'Category', 'Amount', 'Currency'], budgetRows);
+  section(SECTIONS.goals, ['Name', 'Icon', 'Colour', 'Target', 'Saved', 'Currency', 'Target date'], S.goals.map(g => [g.name, g.icon || '', g.color || '', (+g.target || 0).toFixed(2), (+g.saved || 0).toFixed(2), g.currency, g.targetDate || '']));
+  section(SECTIONS.settings, ['Setting', 'Value'], SETTING_ROWS.map(([k, f]) => [k, f(st)]));
+  return lines;
+}
 async function exportAllCsv() {
   if (S.tx.some(t => t.ratePending || typeof t.eur !== 'number')) await resolvePending();
-  const rows = S.tx.filter(t => t.type === 'expense').sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0));
-  const lines = [['Date', 'Amount (EUR)', 'Category', 'Description', 'Account', 'Original amount', 'Original currency']];
-  for (const t of rows) lines.push([t.date, eurOf(t).toFixed(2), cat(t.categoryId).name, t.note || '', (acct(t.accountId) || {}).name || '', (+t.amount).toFixed(2), t.currency]);
-  await offerFile(csvBlob(lines), `${appFile()}-${tr('All-expenses')}-${today()}.csv`);
+  await offerFile(csvBlob(allDataLines()), `${appFile()}-${tr('All-data')}-${today()}.csv`);
+}
+// Only the expenses tagged with one trip, one per row, amounts in the default currency.
+const tripFileName = (trp, ext) => `${tr('Journey')}-${(trp.name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || tr('journey'))}.${ext}`;
+async function exportTripCsv(id) {
+  const trp = trip(id); if (!trp) return;
+  if (tripTx(id).some(t => t.ratePending || typeof t.eur !== 'number')) await resolvePending();
+  await ensureExportRate();
+  const xc = exportCur();
+  const lines = [['Date', `Amount (${xc})`, 'Category', 'Description', 'Account', 'Original amount', 'Original currency']];
+  for (const t of tripTx(id)) lines.push([t.date, toExport(eurOf(t)).toFixed(2), cat(t.categoryId).name, t.note || '', (acct(t.accountId) || {}).name || '', (+t.amount).toFixed(2), t.currency]);
+  await offerFile(csvBlob(lines), tripFileName(trp, 'csv'));
+  exportFallbackNote();
 }
 
 // ---------------------------------------------------------------- CSV import
@@ -187,7 +281,9 @@ function parseCsv(text) {
     else cell += c;
   }
   if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
-  return rows.filter(r => r.some(x => x.trim() !== ''));
+  // Undo the apostrophe our exports put in front of formula-like text (see csvSafe).
+  const unguard = x => (/^'[=+\-@\t\r]/.test(x) ? x.slice(1) : x);
+  return rows.filter(r => r.some(x => x.trim() !== '')).map(r => r.map(unguard));
 }
 function normDate(v) {
   v = String(v || '').trim();
@@ -207,19 +303,68 @@ function monthFromName(name) {
   if (m) { const w = m[1] === 'maerz' ? 'märz' : m[1]; const i = MONTHS.indexOf(w) >= 0 ? MONTHS.indexOf(w) : MONATE.indexOf(w); return `${m[2]}-${pad(i + 1)}`; }
   return null;
 }
-// Reads detailed files (one expense per row: the "All expenses" CSV, or old v2 monthly CSVs)
+// "January 2025", "Jan 2025", "2025-01", "01/2025" → "2025-01"
+function monthFromLabel(v) {
+  const n = String(v || '').trim().toLowerCase();
+  let y, mo, m;
+  if ((m = n.match(/^(\d{4})-(\d{1,2})$/))) [y, mo] = [m[1], +m[2]];
+  else if ((m = n.match(/^(\d{1,2})[./](\d{4})$/))) [y, mo] = [m[2], +m[1]];
+  else if ((m = n.match(/^([a-z]{3,9})\.?[-\s]+(\d{4})$/))) [y, mo] = [m[2], MONTHS.findIndex(x => x === m[1] || (m[1].length === 3 && x.startsWith(m[1])) || (m[1] === 'sept' && x === 'september')) + 1];
+  return y && mo >= 1 && mo <= 12 ? `${y}-${pad(mo)}` : null;
+}
+const sheetAmount = v => round2(Math.abs(parseAmount(String(v || '').replace(/€|EUR/gi, ''))));
+// Titles of the extra tables in the All data CSV, after the expenses.
+const SECTIONS = { recur: 'Subscriptions & recurring', trips: 'Trips', cats: 'Categories', accts: 'Accounts', budgets: 'Budgets', goals: 'Savings goals', settings: 'Settings' };
+const SECTION_OF = Object.fromEntries(Object.entries(SECTIONS).map(([k, v]) => [v.toLowerCase(), k]));
+// Splits a parsed CSV into the leading table and the titled tables after it.
+// Each titled table becomes a list of objects keyed by its lower-case column names.
+function splitSections(rows) {
+  const isTitle = r => SECTION_OF[(r[0] || '').trim().toLowerCase()] && r.slice(1).every(x => !x.trim());
+  const first = rows.findIndex(isTitle);
+  const main = first < 0 ? rows : rows.slice(0, first), sections = {};
+  if (first < 0) return { main, sections };
+  let key = null, head = null;
+  for (const r of rows.slice(first)) {
+    if (isTitle(r)) { key = SECTION_OF[r[0].trim().toLowerCase()]; head = null; sections[key] = []; continue; }
+    if (!head) { head = r.map(x => x.trim().toLowerCase()); continue; }
+    sections[key].push(Object.fromEntries(head.map((h, i) => [h, (r[i] ?? '').trim()])));
+  }
+  return { main, sections };
+}
+// Reads detailed files (one expense per row: the All data CSV or older All expenses CSVs, or old v2 monthly CSVs)
 // and monthly summary files (category columns + one row of sums).
 async function readImportFiles(files) {
-  const out = []; let incomeSkipped = 0, badRows = 0;
+  const out = [], sections = {}; let incomeSkipped = 0, badRows = 0, futureSkipped = 0;
+  // Template columns go to the category the export puts in that column (e.g. "Transportation" → "Transport").
+  const catNames = catsOf('expense').map(c => c.name);
+  const sheetCat = name => catNames.find(n => n.trim().toLowerCase() === name.toLowerCase()) || catNames.find(n => sheetKey(n) === sheetKey(name)) || name;
   for (const f of files) {
-    const rows = parseCsv(await f.text());
+    const split = splitSections(parseCsv(await f.text())), rows = split.main;
+    Object.assign(sections, split.sections); // the last file picked wins
     if (rows.length < 2) continue;
     const h = rows[0].map(x => x.trim().toLowerCase());
+    if (h[0] === 'month') {
+      // Monthly summary sheet (the template): one row per month, one column per category, EUR totals.
+      const head = rows[0].map(x => x.trim());
+      for (const r of rows.slice(1)) {
+        const mk = monthFromLabel(r[0]);
+        const cells = head.map((name, i) => [name, i ? sheetAmount(r[i]) : 0]).filter(([name, eur], i) => i && name && !/^total$/i.test(name) && eur > 0);
+        if (!cells.length) continue; // empty month row
+        if (!mk) { badRows++; continue; }
+        if (mk > curMonth()) { futureSkipped++; continue; }
+        const date = mk === curMonth() ? today() : `${mk}-${pad(daysInMonth(mk))}`;
+        // Amounts are in the default currency, the same as the exported sheet.
+        const xc = exportCurSetting(), xr = rate(xc);
+        if (xc !== 'EUR' && !xr) throw new Error(tr('No {c} exchange rate yet. Go online and try again.', { c: xc }));
+        for (const [name, amt] of cells) out.push({ date, eur: xc === 'EUR' ? amt : round2(amt / xr), catName: sheetCat(name), acctName: '', note: `${monthName(mk)} total`, amount: amt, currency: xc, month: mk });
+      }
+      continue;
+    }
     const iD = h.findIndex(x => x.startsWith('date'));
     const iM = h.findIndex(x => x.startsWith('amount'));
     if (iD >= 0 && iM >= 0) {
       const col = k => h.findIndex(x => x.startsWith(k));
-      const iT = col('type'), iC = col('category'), iA = col('account'), iO = col('original amount'), iOC = col('original currency');
+      const iT = col('type'), iC = col('category'), iA = col('account'), iO = col('original amount'), iOC = col('original currency'), iTr = col('trip'), iS = col('subscription');
       const iN = h.findIndex(x => x.startsWith('description') || x.startsWith('note'));
       for (const r of rows.slice(1)) {
         if (iT >= 0 && /^inc/i.test((r[iT] || '').trim())) { incomeSkipped++; continue; }
@@ -227,7 +372,7 @@ async function readImportFiles(files) {
         if (!date || !(eur > 0)) { badRows++; continue; }
         const oa = iO >= 0 ? round2(Math.abs(parseAmount(r[iO]))) : 0, oc = iOC >= 0 ? (r[iOC] || '').trim().toUpperCase() : '';
         const hasOrig = oa > 0 && /^[A-Z]{3}$/.test(oc);
-        out.push({ date, eur, catName: (iC >= 0 ? r[iC] : '').trim() || 'Other', acctName: (iA >= 0 ? r[iA] : '').trim(), note: (iN >= 0 ? r[iN] : '').trim(), amount: hasOrig ? oa : eur, currency: hasOrig ? oc : 'EUR' });
+        out.push({ date, eur, catName: (iC >= 0 ? r[iC] : '').trim() || 'Other', acctName: (iA >= 0 ? r[iA] : '').trim(), note: (iN >= 0 ? r[iN] : '').trim(), amount: hasOrig ? oa : eur, currency: hasOrig ? oc : 'EUR', tripName: (iTr >= 0 ? r[iTr] : '').trim(), subName: (iS >= 0 ? r[iS] : '').trim() });
       }
     } else {
       // monthly summary — the month comes from the file name (Expense-tracker-June-2026.csv)
@@ -243,69 +388,215 @@ async function readImportFiles(files) {
       head.forEach((name, i) => {
         if (!name || /^total$/i.test(name)) return;
         const eur = round2(Math.abs(parseAmount(vals[i])));
-        if (eur > 0) out.push({ date, eur, catName: name, acctName: '', note: `${monthName(mk)} total`, amount: eur, currency: 'EUR' });
+        if (eur > 0) out.push({ date, eur, catName: name, acctName: '', note: `${monthName(mk)} total`, amount: eur, currency: 'EUR', month: mk });
       });
     }
   }
-  return { out, incomeSkipped, badRows };
+  return { out, sections, incomeSkipped, badRows, futureSkipped };
 }
+// What the extra tables of an All data CSV add or change. Everything is matched to what is
+// already here by name, so importing the same file twice changes nothing.
+const low = x => String(x || '').trim().toLowerCase();
+const FREQS = ['weekly', 'monthly', 'yearly'];
+const THEMES = ['auto', 'light', 'dark'];
+const isCur = c => /^[A-Z]{3}$/.test(c);
+function planSections(sec) {
+  // Built-in names from the plain Expenses app or the other language map onto the names used here.
+  const cn = n => (n ? importName(n, 'cat') : n), an = n => (n ? importName(n, 'acct') : n);
+  for (const r of sec.cats || []) r.name = cn(r.name);
+  for (const r of sec.accts || []) r.name = an(r.name);
+  for (const r of sec.recur || []) { r.category = cn(r.category); r.account = an(r.account); }
+  for (const r of sec.budgets || []) r.category = cn(r.category);
+  for (const r of sec.settings || []) if (low(r.setting) === 'default account') r.value = an(r.value);
+  const p = { cats: [], catUpd: [], accts: [], acctUpd: [], trips: [], tripUpd: [], recur: [], goals: [], budgets: {}, settings: {} };
+  const named = (rows = []) => rows.filter((r, i, a) => r.name && a.findIndex(x => low(x.name) === low(r.name)) === i);
+  const ecats = catsOf('expense');
+  named(sec.cats).forEach(r => {
+    const attrs = { icon: r.icon || '🍄', color: /^#[0-9a-f]{3,8}$/i.test(r.colour || '') ? r.colour : null, excluded: 'count in spending' in r ? !isYes(r['count in spending']) : false };
+    const c = ecats.find(x => low(x.name) === low(r.name));
+    if (!c) p.cats.push({ name: r.name, ...attrs });
+    else if (c.icon !== attrs.icon || (attrs.color && c.color !== attrs.color) || !!c.excluded !== attrs.excluded) p.catUpd.push([c, attrs]);
+  });
+  named(sec.accts).forEach(r => {
+    const attrs = { icon: r.icon || '👛', openingEUR: round2(parseAmount(r['opening balance (eur)'])) };
+    const a = S.accts.find(x => low(x.name) === low(r.name));
+    if (!a) p.accts.push({ name: r.name, ...attrs });
+    else if (a.icon !== attrs.icon || round2(a.openingEUR || 0) !== attrs.openingEUR) p.acctUpd.push([a, attrs]);
+  });
+  named(sec.trips).forEach(r => {
+    const trp = trips().find(x => low(x.name) === low(r.name)), icon = r.icon || '🗺️';
+    if (!trp) p.trips.push({ name: r.name, icon }); else if (trp.icon !== icon) p.tripUpd.push([trp, icon]);
+  });
+  for (const r of sec.recur || []) {
+    const frequency = low(r.frequency), amount = round2(Math.abs(parseAmount(r.amount))), nextDate = normDate(r['next date']), currency = (r.currency || '').toUpperCase();
+    if (!r.name || !FREQS.includes(frequency) || !(amount > 0) || !nextDate || !isCur(currency)) continue;
+    if (S.recur.some(x => low(x.name) === low(r.name) && x.frequency === frequency) || p.recur.some(x => low(x.name) === low(r.name) && x.frequency === frequency)) continue;
+    const day = parseInt(r.day, 10);
+    p.recur.push({ name: r.name, amount, currency, frequency, nextDate, anchorDay: day >= 1 && day <= 31 ? day : +nextDate.slice(8), catName: r.category || 'Other', acctName: r.account || '', isSub: isYes(r.subscription), active: 'active' in r ? isYes(r.active) : true });
+  }
+  named(sec.goals).forEach(r => {
+    const target = round2(parseAmount(r.target)), currency = (r.currency || '').toUpperCase();
+    if (!(target > 0) || !isCur(currency) || S.goals.some(g => low(g.name) === low(r.name))) return;
+    p.goals.push({ name: r.name, icon: r.icon || '🧰', color: /^#[0-9a-f]{3,8}$/i.test(r.colour || '') ? r.colour : '#4f6bd8', target, saved: Math.max(0, round2(parseAmount(r.saved))), currency, targetDate: normDate(r['target date']) || '' });
+  });
+  // Budgets: one row per month for the total, plus one row per category limit. Compared by category name.
+  const byMonth = {};
+  for (const r of sec.budgets || []) {
+    const from = r['from month'], mk = low(from) === low(BUDGET_START) ? '0000-00' : monthFromLabel(from);
+    if (!mk) continue;
+    const b = byMonth[mk] || (byMonth[mk] = { mode: /categ/i.test(r.type) ? 'category' : 'total', total: 0, perCategory: {}, currency: isCur((r.currency || '').toUpperCase()) ? r.currency.toUpperCase() : 'EUR' });
+    const v = round2(Math.abs(parseAmount(r.amount)));
+    if (r.category) b.perCategory[r.category] = v; else b.total = v;
+  }
+  const plan = budgetPlan();
+  const asNames = b => b && JSON.stringify({ mode: b.mode, total: +b.total || 0, currency: b.currency || 'EUR', per: Object.entries(b.perCategory || {}).map(([k, v]) => [low(k), +v || 0]).sort() });
+  const byId = b => b && { ...b, perCategory: Object.fromEntries(Object.entries(b.perCategory || {}).map(([id, v]) => [cat(id).name, v])) };
+  for (const [mk, b] of Object.entries(byMonth)) if (asNames(b) !== asNames(byId(plan[mk]))) p.budgets[mk] = b;
+  // Settings
+  const st = S.settings, set = Object.fromEntries((sec.settings || []).map(r => [low(r.setting), r.value ?? '']));
+  const has = k => k in set, val = k => String(set[k]).trim();
+  const ch = (k, v, cur) => { if (v !== undefined && JSON.stringify(v) !== JSON.stringify(cur)) p.settings[k] = v; };
+  if (has('currencies')) { const list = val('currencies').toUpperCase().split(/[\s,;]+/).filter(isCur); if (list.length) ch('currencies', [...new Set([...st.currencies, ...list])], st.currencies); }
+  if (has('default currency') && isCur(val('default currency').toUpperCase())) ch('defaultCurrency', val('default currency').toUpperCase(), st.defaultCurrency);
+  if (has('travel currency') && isCur(val('travel currency').toUpperCase())) ch('travelCurrency', val('travel currency').toUpperCase(), st.travelCurrency);
+  if (has('travel currency on')) ch('travelOn', isYes(val('travel currency on')), !!st.travelOn);
+  if (has('default account') && val('default account')) ch('defaultAccount', val('default account'), (acct(st.defaultAccount) || {}).name || '');
+  if (has('current trip')) ch('activeTrip', val('current trip'), (trip(st.activeTrip) || {}).name || '');
+  if (has('appearance') && THEMES.includes(low(val('appearance')))) ch('theme', low(val('appearance')), st.theme || 'auto');
+  if (has('joe mode')) ch('joeMode', isYes(val('joe mode')), !!st.joeMode);
+  if (has('language') && ['en', 'de'].includes(low(val('language')))) ch('lang', low(val('language')), st.lang || 'en');
+  if (has('sound effects')) ch('sound', isYes(val('sound effects')), !!st.sound);
+  if (has('forest creatures')) ch('ambient', isYes(val('forest creatures')), st.ambient !== false);
+  p.total = p.cats.length + p.catUpd.length + p.accts.length + p.acctUpd.length + p.trips.length + p.tripUpd.length + p.recur.length + p.goals.length + Object.keys(p.budgets).length + Object.keys(p.settings).length;
+  return p;
+}
+function describePlan(p) {
+  const part = (label, add, upd) => (add || upd) && `${tr(label)}: ${[add && tr('{n} new', { n: add }), upd && tr('{n} updated', { n: upd })].filter(Boolean).join(', ')}`;
+  const nb = Object.keys(p.budgets).length, ns = Object.keys(p.settings).length;
+  return [part('Tithes & dues', p.recur.length), part('Journeys', p.trips.length, p.tripUpd.length), part('Categories', p.cats.length, p.catUpd.length),
+    part('Purses', p.accts.length, p.acctUpd.length), nb && tn(nb, 'Coffers for {n} month', 'Coffers for {n} months'), part('Treasure quests', p.goals.length), ns && tn(ns, '{n} setting changed', '{n} settings changed')].filter(Boolean);
+}
+
 async function importCsv(files) {
-  const { out, incomeSkipped, badRows } = await readImportFiles(files);
-  const low = x => String(x || '').trim().toLowerCase();
+  const { out, sections, incomeSkipped, badRows, futureSkipped } = await readImportFiles(files);
   // Names from the plain Expenses app, older versions or the other language map onto the names used now.
   for (const r of out) { r.catName = importName(r.catName, 'cat'); if (r.acctName) r.acctName = importName(r.acctName, 'acct'); }
-  // Skip anything already on the device, so importing the same file twice is harmless.
-  const have = {};
+  const p = planSections(sections);
+  const tripKnown = n => trips().some(x => low(x.name) === low(n)) || p.trips.some(x => low(x.name) === low(n));
+  const recurKnown = n => S.recur.some(x => low(x.name) === low(n)) || p.recur.some(x => low(x.name) === low(n));
+  // Skip expenses already on the device, so importing the same file twice is harmless.
+  // Ones already here still pick up their trip and subscription if they don't have one.
+  const have = {}, retag = [];
   const key = (d, c, e, n) => `${d}|${low(c)}|${(+e).toFixed(2)}|${low(n)}`;
-  for (const t of S.tx) if (t.type === 'expense') { const k = key(t.date, cat(t.categoryId).name, eurOf(t), t.note); have[k] = (have[k] || 0) + 1; }
-  const fresh = out.filter(r => { const k = key(r.date, r.catName, r.eur, r.note); if (have[k] > 0) { have[k]--; return false; } return true; });
+  for (const t of S.tx) if (t.type === 'expense') (have[key(t.date, cat(t.categoryId).name, eurOf(t), t.note)] ||= []).push(t);
+  const fresh = out.filter(r => {
+    const list = have[key(r.date, r.catName, r.eur, r.note)];
+    if (!list || !list.length) return true;
+    const t = list.shift();
+    if ((r.tripName && !t.tripId && tripKnown(r.tripName)) || (r.subName && !t.recurringId && recurKnown(r.subName))) retag.push([t, r]);
+    return false;
+  });
   const dupes = out.length - fresh.length;
-  if (!fresh.length) {
-    toast(out.length ? tr('Nothing new to import') : tr('No expenses found in that scroll'), { sub: out.length ? tr('All {n} entries are already here.', { n: out.length }) : (incomeSkipped ? tr('{n} income rows skipped.', { n: incomeSkipped }) : '') });
-    return 0;
+  // Journeys named on expenses but missing from the Journeys table are added too.
+  for (const r of [...fresh, ...retag.map(x => x[1])]) if (r.tripName && !tripKnown(r.tripName)) { p.trips.push({ name: r.tripName, icon: '🗺️', sprite: 'map' }); p.total++; }
+  if (!fresh.length && !p.total && !retag.length) {
+    toast(out.length ? tr('Nothing new to import') : tr('Nothing to import in that scroll'), { sub: out.length ? tr('All {n} entries are already here.', { n: out.length }) : (incomeSkipped ? tr('{n} income rows skipped.', { n: incomeSkipped }) : '') });
+    return { count: 0 };
   }
   const uniq = list => list.filter((n, i, a) => a.findIndex(x => low(x) === low(n)) === i);
   const catByName = Object.fromEntries(catsOf('expense').map(c => [low(c.name), c]));
   const acctByName = Object.fromEntries(S.accts.map(a => [low(a.name), a]));
-  const newCats = uniq(fresh.map(r => r.catName).filter(n => !catByName[low(n)]));
-  const newAccts = uniq(fresh.map(r => r.acctName).filter(n => n && !acctByName[low(n)]));
-  const extra = [dupes && tr('{n} already here (skipped)', { n: dupes }), incomeSkipped && tr('{n} income rows skipped.', { n: incomeSkipped }), badRows && tr('{n} unreadable rows skipped', { n: badRows }),
+  const newCats = uniq([...fresh.map(r => r.catName), ...p.recur.map(r => r.catName)].filter(n => !catByName[low(n)] && !p.cats.some(c => low(c.name) === low(n))));
+  const newAccts = uniq([...fresh.map(r => r.acctName), ...p.recur.map(r => r.acctName)].filter(n => n && !acctByName[low(n)] && !p.accts.some(a => low(a.name) === low(n))));
+  // Monthly totals land on top of whatever is already recorded for that month, so say which months overlap.
+  const totalMonths = new Set(fresh.filter(r => r.month).map(r => r.month));
+  const overlap = [...new Set(S.tx.filter(t => t.type === 'expense' && !t.imported && totalMonths.has(t.date.slice(0, 7))).map(t => t.date.slice(0, 7)))].sort();
+  const extra = [dupes && tn(dupes, '{n} expense already here (skipped)', '{n} expenses already here (skipped)'), retag.length && tn(retag.length, 'Journey or guild due added to {n} expense already here', 'Journey or guild due added to {n} expenses already here'),
+    incomeSkipped && tr('{n} income rows skipped.', { n: incomeSkipped }), badRows && tr('{n} unreadable rows skipped', { n: badRows }),
+    futureSkipped && tn(futureSkipped, '{n} future month skipped', '{n} future months skipped'),
+    totalMonths.size && tn(totalMonths.size, 'Monthly totals for {n} month', 'Monthly totals for {n} months'),
+    overlap.length && tr('These months already have expenses, the totals are added on top: {l}', { l: overlap.map(k => monthName(k)).join(', ') }),
+    ...describePlan(p),
     newCats.length && tr('New categories: {l}', { l: newCats.join(', ') }), newAccts.length && tr('New purses: {l}', { l: newAccts.join(', ') })].filter(Boolean);
-  if (!confirm(tn(fresh.length, 'Import {n} expense?', 'Import {n} expenses?') + (extra.length ? '\n\n' + extra.join('\n') : ''))) return 0;
+  const title = fresh.length ? tn(fresh.length, 'Import {n} expense?', 'Import {n} expenses?') : tr('Import from this scroll?');
+  if (!confirm(`${title}${extra.length ? '\n\n' + extra.join('\n') : ''}`)) return { count: 0 };
 
+  // Categories and accounts first, so everything else can point at them.
   let order = catsOf('expense').length;
-  const cats = newCats.map(name => { const c = { id: uid(), name, icon: '🍄', sprite: 'mushroom', color: PALETTE[order % PALETTE.length], type: 'expense', order: order++ }; catByName[low(name)] = c; return c; });
+  const cats = [...p.cats, ...newCats.map(name => ({ name }))].map(r => { const c = { id: uid(), name: r.name, icon: r.icon || '🍄', sprite: r.icon ? spriteFor(r.icon) : 'mushroom', color: r.color || PALETTE[order % PALETTE.length], type: 'expense', order: order++, excluded: !!r.excluded }; catByName[low(r.name)] = c; return c; });
+  for (const [c, a] of p.catUpd) { if (c.icon !== a.icon) { c.icon = a.icon; c.sprite = spriteFor(a.icon); } if (a.color) c.color = a.color; c.excluded = a.excluded; cats.push(c); }
   let ao = S.accts.length;
-  const accts = newAccts.map(name => { const a = { id: uid(), name, icon: '👛', sprite: 'pouch', openingEUR: 0, order: ao++ }; acctByName[low(name)] = a; return a; });
-  const now = Date.now(), defAcct = S.settings.defaultAccount || (accounts()[0] || {}).id;
+  const accts = [...p.accts, ...newAccts.map(name => ({ name }))].map(r => { const a = { id: uid(), name: r.name, icon: r.icon || '👛', sprite: r.icon ? spriteFor(r.icon) : 'pouch', openingEUR: r.openingEUR || 0, order: ao++ }; acctByName[low(r.name)] = a; return a; });
+  for (const [a, x] of p.acctUpd) { if (a.icon !== x.icon) { a.icon = x.icon; a.sprite = spriteFor(x.icon); } a.openingEUR = x.openingEUR; accts.push(a); }
+  const added = list => list.filter(x => !S.cats.includes(x) && !S.accts.includes(x));
+  if (cats.length) { await db.bulkPut('categories', cats); S.cats.push(...added(cats)); }
+  if (accts.length) { await db.bulkPut('accounts', accts); S.accts.push(...added(accts)); }
+  const st = S.settings, defAcct = st.defaultAccount || (accounts()[0] || {}).id;
+  const catId = n => (catByName[low(n)] || catByName[low(importName('Other', 'cat'))] || catsOf('expense')[0]).id;
+  const acctId = n => (n && acctByName[low(n)] ? acctByName[low(n)].id : defAcct);
+  // Journeys live in settings.
+  st.trips = trips();
+  for (const r of p.trips) st.trips.push({ id: uid(), name: r.name, icon: r.icon, sprite: spriteFor(r.icon) || 'map' });
+  for (const [trp, icon] of p.tripUpd) { trp.icon = icon; trp.sprite = spriteFor(icon); }
+  const tripId = n => (n && (st.trips.find(x => low(x.name) === low(n)) || {}).id) || null;
+  const now = Date.now();
+  const recs = p.recur.map((r, i) => ({ id: uid(), name: r.name, type: 'expense', amount: r.amount, currency: r.currency, categoryId: catId(r.catName), accountId: acctId(r.acctName), frequency: r.frequency, anchorDay: r.anchorDay, nextDate: r.nextDate, isSub: r.isSub, active: r.active, createdAt: now + i }));
+  if (recs.length) { await db.bulkPut('recurring', recs); S.recur.push(...recs); }
+  const recId = n => (n && (S.recur.find(x => low(x.name) === low(n)) || {}).id) || null;
+  const goals = p.goals.map((g, i) => ({ id: uid(), ...g, sprite: spriteFor(g.icon), createdAt: now + i, history: [] }));
+  if (goals.length) { await db.bulkPut('goals', goals); S.goals.push(...goals); }
+  const plan = budgetPlan();
+  for (const [mk, b] of Object.entries(p.budgets)) plan[mk] = { mode: b.mode, total: b.total, perCategory: Object.fromEntries(Object.entries(b.perCategory).map(([n, v]) => [catId(n), v])), currency: b.currency };
+  const ps = p.settings;
+  for (const k of ['currencies', 'defaultCurrency', 'travelCurrency', 'travelOn', 'theme', 'joeMode', 'lang', 'sound', 'ambient']) if (k in ps) st[k] = ps[k];
+  for (const c of [st.defaultCurrency, st.travelCurrency]) if (c && !st.currencies.includes(c)) st.currencies.push(c);
+  if ('defaultAccount' in ps && acctByName[low(ps.defaultAccount)]) st.defaultAccount = acctByName[low(ps.defaultAccount)].id;
+  if ('activeTrip' in ps) st.activeTrip = tripId(ps.activeTrip) || '';
+  await saveSettings();
+  if ('theme' in ps) applyTheme();
+  if ('lang' in ps) { setLang(st.lang); await persistRelabel(); }
+  if (('currencies' in ps || 'defaultCurrency' in ps) && navigator.onLine) { try { await fx.refresh(st.currencies); } catch (e) { /* offline */ } }
+
+  for (const [t, r] of retag) {
+    if (r.tripName && !t.tripId) t.tripId = tripId(r.tripName);
+    if (r.subName && !t.recurringId) t.recurringId = recId(r.subName);
+  }
+  if (retag.length) await db.bulkPut('transactions', retag.map(x => x[0]));
   const txs = fresh.map((r, i) => ({
-    id: uid(), type: 'expense', amount: r.amount, currency: r.currency, categoryId: catByName[low(r.catName)].id,
-    accountId: r.acctName ? acctByName[low(r.acctName)].id : defAcct,
+    id: uid(), type: 'expense', amount: r.amount, currency: r.currency, categoryId: catId(r.catName), accountId: acctId(r.acctName),
     date: r.date, note: r.note, eur: r.eur, rate: r.currency === 'EUR' ? 1 : Math.round((r.amount / r.eur) * 1e4) / 1e4, rateDate: r.date,
-    recurringId: null, imported: true, createdAt: now + i,
+    tripId: tripId(r.tripName), recurringId: recId(r.subName), imported: true, createdAt: now + i,
   }));
-  if (cats.length) { await db.bulkPut('categories', cats); S.cats.push(...cats); }
-  if (accts.length) { await db.bulkPut('accounts', accts); S.accts.push(...accts); }
-  await db.bulkPut('transactions', txs); S.tx.push(...txs); sortTx();
+  if (txs.length) { await db.bulkPut('transactions', txs); S.tx.push(...txs); sortTx(); }
+  const more = describePlan(p).length;
   magic.sfx('chime');
-  toast(tn(txs.length, '{n} expense imported', '{n} expenses imported'), { art: 'scroll', sub: cats.length ? tn(cats.length, '{n} new category added', '{n} new categories added') : '' });
-  return txs.length;
+  toast(txs.length ? tn(txs.length, '{n} expense imported', '{n} expenses imported') : tr('Import done'), { art: 'scroll', sub: [more && tr('Guild dues, journeys, coffers and settings from the scroll are restored too'), !more && newCats.length && tn(newCats.length, '{n} new category added', '{n} new categories added')].filter(Boolean)[0] || '' });
+  return { count: txs.length + p.total + retag.length, settings: Object.keys(ps).length > 0 };
 }
 csvInput.addEventListener('change', async () => {
   const files = [...(csvInput.files || [])];
   csvInput.value = '';
   if (!files.length) return;
   try {
-    const n = await importCsv(files);
-    if (n && importFromWelcome && sheetKind === 'welcome') await A.finishWelcome();
+    const res = await importCsv(files);
+    if (res.count && importFromWelcome && sheetKind === 'welcome') await A.finishWelcome({ keepSettings: res.settings });
     else render();
   } catch (err) { console.error(err); toast(tr('Import failed'), { sub: String(err.message || err) }); }
   importFromWelcome = false;
 });
 
+// Make sure the default currency's rate is loaded before building a file with it.
+async function ensureExportRate() {
+  const c = exportCurSetting();
+  if (c !== 'EUR' && !fx.rates()[c]) { try { await fx.refresh([c]); } catch (e) { /* offline: falls back to EUR */ } }
+}
+function exportFallbackNote() {
+  if (exportCur() !== exportCurSetting()) toast(tr('Exported in {c}', { c: exportCur() }), { sub: tr('No {c} exchange rate yet. Go online and try again.', { c: exportCurSetting() }) });
+}
 async function exportPdf(mk) {
   toast(tr('The scribe is writing…'), { art: 'tome' });
   try {
+    await ensureExportRate();
     const blob = await buildReportPDF(reportData(mk));
     hideToast();
     await offerFile(blob, `${tr('hoard-chronicle')}-${mk}.pdf`);
@@ -313,54 +604,111 @@ async function exportPdf(mk) {
     console.error(e); toast(tr('Could not create the PDF'), { sub: String(e.message || e) });
   }
 }
+async function exportTripPdf(id) {
+  const trp = trip(id); if (!trp) return;
+  toast(tr('The scribe is writing…'), { art: 'tome' });
+  try {
+    if (tripTx(id).some(t => t.ratePending || typeof t.eur !== 'number')) await resolvePending();
+    await ensureExportRate();
+    const blob = await buildTripPDF(tripData(trp));
+    hideToast();
+    await offerFile(blob, tripFileName(trp, 'pdf'));
+    exportFallbackNote();
+  } catch (e) {
+    console.error(e); toast(tr('Could not create the PDF'), { sub: String(e.message || e) });
+  }
+}
+// Expenses grouped by date for the "All expenses by date" list in a PDF.
+function dayGroups(list) {
+  const xc = exportCur(), orig = t => (t.currency !== xc ? money(t.amount, t.currency) : '');
+  const all = [];
+  for (const t of list) {
+    let g = all[all.length - 1];
+    if (!g || g.key !== t.date) all.push(g = { key: t.date, label: fmtDate(t.date, { weekday: 'short', day: 'numeric', month: 'short' }), sum: 0, items: [], tx: [] });
+    g.sum += eurOf(t);
+    const c = cat(t.categoryId);
+    g.tx.push(t);
+    g.items.push({ title: t.note || c.name, cat: `${c.icon} ${c.name}`, acct: (acct(t.accountId) || {}).name || '', value: fmtX(eurOf(t)), orig: orig(t) });
+  }
+  all.forEach(g => { g.sumStr = fmtX(g.sum); g.sumNote = foreignNote(g.tx, xc); delete g.tx; });
+  return all;
+}
+function tripData(trp) {
+  const list = tripTx(trp.id), xc = exportCur();
+  const spent = list.reduce((a, t) => a + eurOf(t), 0);
+  const first = list.length ? list[0].date : today(), last = list.length ? list[list.length - 1].date : today();
+  const days = Math.round((new Date(last) - new Date(first)) / 864e5) + 1;
+  const m = {};
+  for (const t of list) m[t.categoryId] = (m[t.categoryId] || 0) + eurOf(t);
+  const cats = Object.entries(m).map(([id, v]) => ({ cat: cat(id), value: v })).sort((a, b) => b.value - a.value);
+  // One bar per day of the trip (only when it fits on the page).
+  const daily = [];
+  if (days > 1 && days <= 45) for (let d = first; d <= last; d = addDays(d, 1)) daily.push({ d, v: list.filter(t => t.date === d).reduce((a, t) => a + eurOf(t), 0) });
+  const orig = t => (t.currency !== xc ? money(t.amount, t.currency) : '');
+  const top = [...list].sort((a, b) => eurOf(b) - eurOf(a)).slice(0, 10)
+    .map(t => ({ date: fmtDate(t.date, { day: 'numeric', month: 'short' }), title: t.note || cat(t.categoryId).name, cat: `${cat(t.categoryId).icon} ${cat(t.categoryId).name}`, value: fmtX(eurOf(t)), orig: orig(t) }));
+  return {
+    title: trp.name, sprite: trp.sprite || (trp.icon ? '' : 'map'), span: list.length ? dateSpan(list) : tr('No expenses yet'), currency: xc,
+    generated: fmtDate(today(), { day: 'numeric', month: 'long', year: 'numeric' }),
+    foreignNote: foreignNote(list, xc),
+    kpis: [
+      { label: tr('Total spent'), value: fmtX(spent), sub: tn(list.length, '{n} expense', '{n} expenses') },
+      { label: tr('Days'), value: String(list.length ? days : 0), sub: list.length ? dateSpan(list) : '' },
+      { label: tr('Average per day'), value: fmtX(list.length ? spent / days : 0), sub: '' },
+      cats[0] ? { label: tr('Top category'), value: `${cats[0].cat.icon} ${cats[0].cat.name}`, sub: `${fmtX(cats[0].value)} · ${tr('{p}% of spend', { p: Math.round(cats[0].value / (spent || 1) * 100) })}` } : { label: tr('Top category'), value: '–', sub: '' },
+    ],
+    cats: cats.map(x => ({ name: x.cat.name, icon: x.cat.icon, color: x.cat.color, value: x.value, valueStr: fmtX(x.value) })),
+    catsDonut: topN(cats, 6).map(x => ({ value: x.value, color: x.cat.color })),
+    spentShort: fmtX(spent, { compact: true }), fmtShort: v => fmtX(v, { compact: true }),
+    daily: daily.map(x => x.v), dailyLabels: daily.map((x, i) => (i === 0 || (i + 1) % 5 === 0) ? fmtDate(x.d, { day: 'numeric', month: 'short' }) : ''),
+    top, all: dayGroups(list), allTotal: `${tn(list.length, '{n} expense', '{n} expenses')} · ${tr('total {a}', { a: fmtX(spent) })}`,
+  };
+}
 function reportData(mk) {
-  const m = monthStats(mk), pk = addMonthsKey(mk, -1), p = monthStats(pk);
-  const B = totalBudgetEUR(), hasB = hasBudget(), left = B - m.spent, dim = daysInMonth(mk);
+  // The PDF is an export, so it includes categories that are excluded from spending.
+  // Only the budget comparison leaves them out, the same as in the app.
+  const m = monthStats(mk, true), pk = addMonthsKey(mk, -1), p = monthStats(pk, true);
+  const B = totalBudgetEUR(mk), hasB = hasBudget(mk), left = B - monthStats(mk).spent, dim = daysInMonth(mk);
   const isCur = mk === curMonth(), daysUsed = isCur ? +today().slice(8) : dim;
   const chg = p.spent > 0 ? (m.spent - p.spent) / p.spent : null;
   const green = '#248a3d', red = '#d70015';
-  const cats = byCategory(mk + '-01', mk + '-31');
+  const cats = byCategory(mk + '-01', mk + '-31', true);
   const daily = Array.from({ length: dim }, () => 0);
   for (const t of S.tx) if (t.type === 'expense' && t.date.startsWith(mk)) daily[+t.date.slice(8) - 1] += eurOf(t);
   const busiest = daily.reduce((bi, v, i) => (v > daily[bi] ? i : bi), 0);
   const zero = daily.slice(0, daysUsed).filter(v => v === 0).length;
-  const months = Array.from({ length: 6 }, (_, i) => addMonthsKey(mk, i - 5)).map(k => { const v = monthStats(k).spent; return { label: monthName(k, 'short', false), value: v, valueStr: v ? fmtE(v, { compact: true }) : '' }; });
+  const months = Array.from({ length: 6 }, (_, i) => addMonthsKey(mk, i - 5)).map(k => { const v = monthStats(k, true).spent; return { label: monthName(k, 'short', false), value: v, valueStr: v ? fmtX(v, { compact: true }) : '', budget: hasBudget(k) ? totalBudgetEUR(k) : 0 }; });
+  // Entries recorded in another currency (e.g. while travelling) keep a small note with the original amount.
+  const xc = exportCur(), orig = t => (t.currency !== xc ? money(t.amount, t.currency) : '');
   const monthExp = S.tx.filter(t => t.type === 'expense' && t.date.startsWith(mk)).sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0));
-  const all = [];
-  for (const t of monthExp) {
-    let g = all[all.length - 1];
-    if (!g || g.key !== t.date) all.push(g = { key: t.date, label: fmtDate(t.date, { weekday: 'short', day: 'numeric', month: 'short' }), sum: 0, items: [] });
-    g.sum += eurOf(t);
-    const c = cat(t.categoryId);
-    g.items.push({ title: t.note || c.name, cat: `${c.icon} ${c.name}`, acct: (acct(t.accountId) || {}).name || '', value: fmtE(eurOf(t)) + (t.currency !== dispCur() ? ` (${money(t.amount, t.currency)})` : '') });
-  }
-  all.forEach(g => { g.sumStr = fmtE(g.sum); });
+  const all = dayGroups(monthExp);
   const top = S.tx.filter(t => t.type === 'expense' && t.date.startsWith(mk)).sort((a, b) => eurOf(b) - eurOf(a)).slice(0, 10)
-    .map(t => ({ date: fmtDate(t.date, { day: 'numeric', month: 'short' }), title: t.note || cat(t.categoryId).name, cat: `${cat(t.categoryId).icon} ${cat(t.categoryId).name}`, value: fmtE(eurOf(t)) + (t.currency !== dispCur() ? ` (${money(t.amount, t.currency)})` : '') }));
+    .map(t => ({ date: fmtDate(t.date, { day: 'numeric', month: 'short' }), title: t.note || cat(t.categoryId).name, cat: `${cat(t.categoryId).icon} ${cat(t.categoryId).name}`, value: fmtX(eurOf(t)), orig: orig(t) }));
   const rec = S.recur.filter(r => r.active && r.type === 'expense').sort((a, b) => monthlyEquivalentEUR(b) - monthlyEquivalentEUR(a));
   const recMonthly = rec.reduce((a, r) => a + monthlyEquivalentEUR(r), 0);
   return {
-    month: monthName(mk), currency: dispCur(), generated: fmtDate(today(), { day: 'numeric', month: 'long', year: 'numeric' }),
-    headline: hasB ? (left >= 0 ? tr('Under the coffer by {a}', { a: fmtE(left) }) : tr('Over the coffer by {a}', { a: fmtE(-left) })) : (chg != null ? tr(chg <= 0 ? 'Down {p}% vs {m}' : 'Up {p}% vs {m}', { p: Math.abs(Math.round(chg * 100)), m: monthName(pk, 'long', false) }) : ''),
+    month: monthName(mk), currency: exportCur(), generated: fmtDate(today(), { day: 'numeric', month: 'long', year: 'numeric' }),
+    headline: hasB ? (left >= 0 ? tr('Under the coffer by {a}', { a: fmtX(left) }) : tr('Over the coffer by {a}', { a: fmtX(-left) })) : (chg != null ? tr(chg <= 0 ? 'Down {p}% vs {m}' : 'Up {p}% vs {m}', { p: Math.abs(Math.round(chg * 100)), m: monthName(pk, 'long', false) }) : ''),
     headlineGood: hasB ? left >= 0 : (chg == null || chg <= 0),
     kpis: [
-      { label: isCur ? tr('Spent so far') : tr('Total spent'), value: fmtE(m.spent), sub: tn(m.count, '{n} expense', '{n} expenses') },
-      hasB ? { label: tr('Monthly coffer'), value: fmtE(B, { whole: true }), sub: left >= 0 ? `${fmtE(left)} ${tr('left')}` : `${fmtE(-left)} ${tr('over')}`, subColor: left >= 0 ? green : red }
-        : { label: tr('Average per day'), value: fmtE(m.spent / daysUsed), sub: tn(daysUsed, '{n} day', '{n} days') },
-      { label: tr('vs {m}', { m: monthName(pk, 'long', false) }), value: chg == null ? '–' : `${chg <= 0 ? '↓' : '↑'} ${Math.abs(Math.round(chg * 100))}%`, color: chg == null ? undefined : chg <= 0 ? green : red, sub: `${monthName(pk, 'short', false)}: ${fmtE(p.spent, { whole: true })}` },
-      cats[0] ? { label: tr('Top category'), value: `${cats[0].cat.icon} ${cats[0].cat.name}`, sub: `${fmtE(cats[0].value)} · ${tr('{p}% of spend', { p: Math.round(cats[0].value / (m.spent || 1) * 100) })}` } : { label: tr('Top category'), value: '–', sub: '' },
+      { label: isCur ? tr('Spent so far') : tr('Total spent'), value: fmtX(m.spent), sub: tn(m.count, '{n} expense', '{n} expenses') },
+      hasB ? { label: tr('Monthly coffer'), value: fmtX(B, { whole: true }), sub: left >= 0 ? `${fmtX(left)} ${tr('left')}` : `${fmtX(-left)} ${tr('over')}`, subColor: left >= 0 ? green : red }
+        : { label: tr('Average per day'), value: fmtX(m.spent / daysUsed), sub: tn(daysUsed, '{n} day', '{n} days') },
+      { label: tr('vs {m}', { m: monthName(pk, 'long', false) }), value: chg == null ? '–' : `${chg <= 0 ? '↓' : '↑'} ${Math.abs(Math.round(chg * 100))}%`, color: chg == null ? undefined : chg <= 0 ? green : red, sub: `${monthName(pk, 'short', false)}: ${fmtX(p.spent, { whole: true })}` },
+      cats[0] ? { label: tr('Top category'), value: `${cats[0].cat.icon} ${cats[0].cat.name}`, sub: `${fmtX(cats[0].value)} · ${tr('{p}% of spend', { p: Math.round(cats[0].value / (m.spent || 1) * 100) })}` } : { label: tr('Top category'), value: '–', sub: '' },
     ],
-    cats: cats.map(x => ({ name: x.cat.name, icon: x.cat.icon, color: x.cat.color, value: x.value, valueStr: fmtE(x.value), budget: catBudgetEUR(x.cat.id), budgetStr: fmtE(catBudgetEUR(x.cat.id), { whole: true }) })),
+    cats: cats.map(x => ({ name: x.cat.name, icon: x.cat.icon, color: x.cat.color, value: x.value, valueStr: fmtX(x.value), budget: catBudgetEUR(x.cat.id, mk), budgetStr: fmtX(catBudgetEUR(x.cat.id, mk), { whole: true }) })),
     catsDonut: topN(cats, 6).map(x => ({ value: x.value, color: x.cat.color })),
-    hasCatBudgets: hasB && S.settings.budget.mode === 'category',
-    spentShort: fmtE(m.spent, { compact: true }),
+    hasCatBudgets: hasB && budgetFor(mk).mode === 'category',
+    spentShort: fmtX(m.spent, { compact: true }),
     daily, dailyBudget: hasB ? B / dim : null,
-    dailyNote: m.spent ? tr('Busiest day: {d} ({a}).', { d: fmtDate(`${mk}-${pad(busiest + 1)}`, { weekday: 'short', day: 'numeric', month: 'short' }), a: fmtE(daily[busiest]) }) + ' ' + tn(zero, '{n} day with no spending.', '{n} days with no spending.') + (hasB ? ' ' + tr('Dashed line = even daily share of your coffer ({a}).', { a: fmtE(B / dim) }) : '') : tr('No spending recorded this month.'),
-    months, budget: hasB ? B : 0, fmtShort: v => fmtE(v, { compact: true }),
-    top, all, allTotal: `${tn(monthExp.length, '{n} expense', '{n} expenses')} · ${tr('total {a}', { a: fmtE(m.spent) })}`,
+    dailyNote: m.spent ? tr('Busiest day: {d} ({a}).', { d: fmtDate(`${mk}-${pad(busiest + 1)}`, { weekday: 'short', day: 'numeric', month: 'short' }), a: fmtX(daily[busiest]) }) + ' ' + tn(zero, '{n} day with no spending.', '{n} days with no spending.') + (hasB ? ' ' + tr('Dashed line = even daily share of your coffer ({a}).', { a: fmtX(B / dim) }) : '') : tr('No spending recorded this month.'),
+    months, budget: hasB ? B : 0, fmtShort: v => fmtX(v, { compact: true }),
+    foreignNote: foreignNote(monthExp, xc),
+    top, all, allTotal: `${tn(monthExp.length, '{n} expense', '{n} expenses')} · ${tr('total {a}', { a: fmtX(m.spent) })}`,
     recurring: rec.map(r => ({ name: r.name, freq: freqLabel(r.frequency) + (r.isSub ? ' · ' + tr('guild due') : ''), amount: money(r.amount, r.currency) })),
     mood: dragonMoodFor(mk),
-    recurringTotal: rec.length ? tr('≈ {a} per month · {b} per year', { a: fmtE(recMonthly), b: fmtE(recMonthly * 12, { whole: true }) }) : '',
+    recurringTotal: rec.length ? tr('≈ {a} per month · {b} per year', { a: fmtX(recMonthly), b: fmtX(recMonthly * 12, { whole: true }) }) : '',
   };
 }
 
@@ -395,19 +743,19 @@ function applyTheme() {
   magic.refresh();
 }
 function dragonMoodFor(mk) {
-  const m = monthStats(mk), B = totalBudgetEUR();
-  if (!hasBudget()) return 'idle';
+  const m = monthStats(mk), B = totalBudgetEUR(mk);
+  if (!hasBudget(mk)) return 'idle';
   return m.spent > B ? 'angry' : 'sleep';
 }
 
 // ---------------------------------------------------------------- drafts
 function newTxDraft() {
   const st = S.settings;
-  return { type: 'expense', amount: '', currency: st.defaultCurrency, categoryId: '', accountId: st.defaultAccount || (accounts()[0] || {}).id, date: today(), note: '' };
+  return { type: 'expense', amount: '', currency: entryCur(), categoryId: '', accountId: st.defaultAccount || (accounts()[0] || {}).id, date: today(), note: '', tripId: activeTrip() };
 }
 function captureDraft() {
   const d = S.draft; if (!d) return;
-  for (const k of ['amount', 'currency', 'date', 'accountId', 'note', 'categoryId', 'name', 'frequency', 'nextDate', 'repeat']) if (field(k)) d[k] = field(k).value;
+  for (const k of ['amount', 'currency', 'date', 'accountId', 'note', 'categoryId', 'name', 'frequency', 'nextDate', 'repeat', 'tripId']) if (field(k)) d[k] = field(k).value;
   if (field('isSub')) d.isSub = field('isSub').checked;
   if (field('active')) d.active = field('active').checked;
 }
@@ -438,8 +786,14 @@ const A = {
 
   // filter
   openFilter() { openSheet(sFilter(), 'filter'); },
-  applyFilter() { S.ui.filter = { month: val('month'), cat: val('cat'), acct: val('acct') }; S.ui.txLimit = 120; closeSheet(); render(); },
-  clearFilter() { S.ui.filter = { month: '', cat: '', acct: '' }; S.ui.search = ''; if (sheetKind) closeSheet(); render(); },
+  applyFilter() {
+    const num = n => { const v = val(n).trim(); return v === '' ? '' : String(parseAmount(v)); };
+    let min = num('min'), max = num('max');
+    if (min !== '' && max !== '' && +min > +max) [min, max] = [max, min];
+    S.ui.filter = { month: val('month'), cat: val('cat'), acct: val('acct'), cur: val('cur'), min, max };
+    S.ui.txLimit = 120; closeSheet(); render();
+  },
+  clearFilter() { S.ui.filter = { month: '', cat: '', acct: '', cur: '', min: '', max: '' }; S.ui.search = ''; if (sheetKind) closeSheet(); render(); },
 
   // budgets
   budgetMonth(el) {
@@ -448,7 +802,8 @@ const A = {
     if (next > curMonth()) return;
     S.ui.budgetMonth = next; render();
   },
-  editBudget() { budgetMode = S.settings.budget.mode; openSheet(sBudget(), 'budget'); },
+  // Edits the month shown in Budgets (data-v), or the current month from elsewhere.
+  editBudget(el) { budgetMk = (el && el.dataset.v) || curMonth(); budgetMode = budgetFor(budgetMk).mode; openSheet(sBudget(budgetMk), 'budget'); },
   budgetMode(el) {
     budgetMode = el.dataset.v;
     sheet.querySelectorAll('.seg button').forEach(b => b.classList.toggle('on', b.dataset.v === budgetMode));
@@ -460,13 +815,18 @@ const A = {
     const total = round2(parseAmount(val('total')));
     if (budgetMode === 'total' && !(total > 0)) return toast(tr('Enter a monthly amount'));
     if (budgetMode === 'category' && !Object.keys(per).length) return toast(tr('Set at least one category limit'));
-    S.settings.budget = { mode: budgetMode, total, perCategory: per, currency: dispCur() };
-    await saveSettings(); closeSheet(); render(); magic.sfx('chime'); toast(tr('The coffer is sealed'), { art: 'chest' });
+    setBudget(budgetMk, { mode: budgetMode, total, perCategory: per, currency: dispCur() });
+    await saveSettings(); closeSheet(); render(); magic.sfx('chime');
+    toast(budgetMk < curMonth() ? tr('The coffer for {m} is sealed', { m: monthName(budgetMk, 'long', false) }) : tr('The coffer is sealed'), { art: 'chest' });
   },
   async clearBudget() {
-    if (!confirm(tr('Remove your monthly coffer?'))) return;
-    S.settings.budget = { mode: 'total', total: 0, perCategory: {}, currency: dispCur() };
+    if (!confirm(budgetMk < curMonth() ? tr('Remove the coffer for {m}?', { m: monthName(budgetMk) }) : tr('Remove your coffer from this month on?'))) return;
+    setBudget(budgetMk, { mode: 'total', total: 0, perCategory: {}, currency: dispCur() });
     await saveSettings(); closeSheet(); render();
+  },
+  async inheritBudget() {
+    setBudget(budgetMk, null);
+    await saveSettings(); closeSheet(); render(); toast(`${monthName(budgetMk, 'long', false)} follows the month before again`);
   },
 
   // transactions
@@ -500,7 +860,7 @@ const A = {
     const old = d.id ? S.tx.find(x => x.id === d.id) : null;
     const t = {
       id: d.id || uid(), type: 'expense', amount, currency: d.currency, categoryId: d.categoryId, accountId: d.accountId,
-      date: d.date, note: (d.note || '').trim(), createdAt: d.createdAt || Date.now(),
+      date: d.date, note: (d.note || '').trim(), tripId: d.tripId || null, createdAt: d.createdAt || Date.now(),
       recurringId: d.recurringId || null, eur: old ? old.eur : null, rate: old ? old.rate : null, rateDate: old ? old.rateDate : null,
     };
     const btn = sheet.querySelector('[data-a="saveTx"]'); if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
@@ -639,7 +999,7 @@ const A = {
   async saveCategory() {
     if (!val('name').trim()) return toast(tr('Give the category a name'));
     const d = S.draft;
-    const c = { ...d, id: d.id || uid(), name: val('name').trim(), icon: val('icon') || '🍄', sprite: val('sprite'), color: val('color'), order: d.order ?? catsOf(d.type).length };
+    const c = { ...d, id: d.id || uid(), name: val('name').trim(), icon: val('icon') || '🍄', sprite: val('sprite'), color: val('color'), order: d.order ?? catsOf(d.type).length, excluded: !field('counted').checked };
     await upsert('cats', c); closeSheet(); render();
   },
   async deleteCategory() {
@@ -651,8 +1011,36 @@ const A = {
     if (!confirm(used.length ? tr('Delete "{a}"? Its {n} expenses move to "{b}".', { a: d.name, n: used.length, b: target.name }) : tr('Delete "{a}"?', { a: d.name }))) return;
     for (const t of used) { t.categoryId = target.id; await upsert('tx', t); }
     for (const r of S.recur.filter(r => r.categoryId === d.id)) { r.categoryId = target.id; await upsert('recur', r); }
-    if (S.settings.budget.perCategory[d.id]) { delete S.settings.budget.perCategory[d.id]; await saveSettings(); }
+    if (removeCatBudget(d.id)) await saveSettings();
     await remove('cats', d.id); closeSheet(); render();
+  },
+
+  // trips
+  newTrip() { S.draft = { name: '', icon: '🗺️', sprite: 'map' }; openSheet(sTrip(S.draft), 'trip'); },
+  editTrip(el) {
+    const trp = trip(el.dataset.id); if (!trp) return;
+    S.draft = { ...trp }; openSheet(sTrip(S.draft), 'trip');
+  },
+  async saveTrip() {
+    const name = val('name').trim();
+    if (!name) return toast(tr('Give the journey a name'));
+    const st = S.settings, d = S.draft;
+    st.trips = trips();
+    const trp = { id: d.id || uid(), name, icon: val('icon').trim() || '🗺️', sprite: val('sprite') };
+    const i = st.trips.findIndex(x => x.id === trp.id);
+    if (i >= 0) st.trips[i] = trp; else st.trips.push(trp);
+    if (field('isActive').checked) st.activeTrip = trp.id;
+    else if (st.activeTrip === trp.id) st.activeTrip = '';
+    await saveSettings(); closeSheet(); render();
+    if (!d.id) { magic.sfx('chime'); toast(tr('The journey begins'), { art: trp.sprite || 'map' }); }
+  },
+  async deleteTrip() {
+    const d = S.draft, st = S.settings, used = S.tx.filter(t => t.tripId === d.id);
+    if (!confirm(used.length ? tn(used.length, 'Delete "{a}"? Its {n} expense stays, without a journey.', 'Delete "{a}"? Its {n} expenses stay, without a journey.', { a: d.name }) : tr('Delete "{a}"?', { a: d.name }))) return;
+    for (const t of used) { t.tripId = null; await upsert('tx', t); }
+    st.trips = trips().filter(x => x.id !== d.id);
+    if (st.activeTrip === d.id) st.activeTrip = '';
+    await saveSettings(); closeSheet(); render();
   },
 
   // currencies & theme
@@ -660,6 +1048,7 @@ const A = {
     const c = el.dataset.v, st = S.settings;
     if (st.currencies.includes(c)) {
       if (c === st.defaultCurrency) return toast(tr('That is your default currency'));
+      if (c === st.travelCurrency && st.travelOn) return toast(tr('That is your foreign coin'));
       st.currencies = st.currencies.filter(x => x !== c);
     } else {
       st.currencies.push(c);
@@ -702,8 +1091,11 @@ const A = {
   },
   makeCsv(el) { exportCsv(el.dataset.v); },
   makeAllCsv() { exportAllCsv(); },
+  makeMonthsCsv() { exportMonthsCsv(); },
   importCsv() { importFromWelcome = sheetKind === 'welcome'; csvInput.value = ''; csvInput.click(); },
   makePdf(el) { exportPdf(el.dataset.v); },
+  makeTripCsv(el) { exportTripCsv(el.dataset.id || ($('reportTrip') || {}).value); },
+  makeTripPdf(el) { exportTripPdf(el.dataset.id || ($('reportTrip') || {}).value); },
   async shareFile() {
     if (!pendingFile) return closeSheet();
     try { await navigator.share({ files: [pendingFile], title: pendingFile.name }); } catch (e) { if (!e || e.name !== 'AbortError') download(pendingFile); }
@@ -716,12 +1108,15 @@ const A = {
   toastPdf() { const lm = addMonthsKey(curMonth(), -1); markPrompted(); hideToast(); exportPdf(lm); },
 
   // welcome
-  async finishWelcome() {
-    const cur = val('cur') || 'GBP', b = round2(parseAmount(val('budget')));
-    const st = S.settings;
-    st.defaultCurrency = cur;
-    st.currencies = [...new Set([cur, 'EUR', 'GBP', 'USD'])];
-    st.budget = { mode: 'total', total: b > 0 ? b : 0, perCategory: {}, currency: cur };
+  // keepSettings: an imported All data CSV already brought the currencies and budgets back.
+  async finishWelcome(opts) {
+    const keep = !!(opts && opts.keepSettings);
+    const st = S.settings, cur = keep ? st.defaultCurrency : (val('cur') || 'EUR'), b = keep ? 0 : round2(parseAmount(val('budget')));
+    if (!keep) {
+      st.defaultCurrency = cur;
+      st.currencies = [...new Set([cur, 'EUR', 'GBP', 'USD'])];
+    }
+    if (b > 0) setBudget(curMonth(), { mode: 'total', total: b, perCategory: {}, currency: cur });
     st.onboarded = true;
     st.lastCsvPromptMonth = curMonth();
     await saveSettings();
@@ -774,12 +1169,18 @@ document.addEventListener('input', e => {
     S.ui.curSearch = el.value; const pos = el.selectionStart; render();
     const n = $('curSearch'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (err) { /* ignore */ } }
   }
-  else if (el.name === 'amount' && sheet.contains(el)) updateConvHint();
-  else if (el.name === 'icon' && (sheetKind === 'category' || sheetKind === 'account')) {
+  else if (el.classList.contains('amount-in')) {
+    // iOS Safari sometimes keeps painting the big "0.00" placeholder after you start typing
+    // (the sheet is still animating in). Dropping the placeholder while there is a value forces a repaint.
+    if (!el.dataset.ph) el.dataset.ph = el.getAttribute('placeholder') || '';
+    el.setAttribute('placeholder', el.value ? '' : el.dataset.ph);
+    if (el.name === 'amount' && sheet.contains(el)) updateConvHint();
+  }
+  else if (el.name === 'icon' && (sheetKind === 'category' || sheetKind === 'account' || sheetKind === 'trip')) {
     // typing an emoji replaces the pixel sprite
     if (field('sprite')) field('sprite').value = '';
     sheet.querySelectorAll('.spr').forEach(b => b.classList.remove('on'));
-    const p = $('catPrev'); if (p) p.innerHTML = glyph({ icon: el.value || '🍄' });
+    const p = $('catPrev'); if (p) p.innerHTML = glyph({ icon: el.value || (sheetKind === 'trip' ? '🗺️' : '🍄') });
   }
 });
 
@@ -794,7 +1195,17 @@ document.addEventListener('change', async e => {
     await saveSettings();
     if (!fx.rates()[el.value]) { try { await fx.refresh([el.value]); } catch (err) { /* offline */ } }
     render(); toast(tr('Counting in {c} now', { c: el.value }), { art: 'coins' });
+  } else if (k === 'travelOn' || k === 'travelCurrency') {
+    const st = S.settings;
+    if (k === 'travelOn') st.travelOn = el.checked; else { st.travelCurrency = el.value; st.travelOn = true; }
+    if (!st.travelCurrency || st.travelCurrency === st.defaultCurrency) st.travelCurrency = st.currencies.find(c => c !== st.defaultCurrency) || 'USD';
+    if (!st.currencies.includes(st.travelCurrency)) st.currencies.push(st.travelCurrency);
+    await saveSettings();
+    if (st.travelOn && !fx.rates()[st.travelCurrency]) { try { await fx.refresh([st.travelCurrency]); } catch (err) { /* offline */ } }
+    render();
+    toast(st.travelOn ? tr('Foreign coin: {c}', { c: st.travelCurrency }) : tr('Foreign coin off'), { art: st.travelOn ? 'map' : 'coins', sub: st.travelOn ? tr('New expenses start in {t}. Totals stay in {d}.', { t: st.travelCurrency, d: st.defaultCurrency }) : tr('New expenses start in {d}. Earlier entries keep their original amounts.', { d: st.defaultCurrency }) });
   } else if (k === 'reportMonth') { S.ui.reportMonth = el.value; render(); }
+  else if (k === 'reportTrip') S.ui.reportTrip = el.value;
   else if (k === 'joeMode') {
     S.settings.joeMode = el.checked; await saveSettings();
     if (el.checked) { document.body.classList.add('leaf-in'); render(); magic.leafStorm(); setTimeout(() => document.body.classList.remove('leaf-in'), 1600); }
@@ -820,7 +1231,7 @@ $('restoreInput').addEventListener('change', async e => {
     await db.bulkPut('recurring', data.recurring || []);
     await db.bulkPut('goals', data.goals || []);
     await db.kvSet('settings', { sound: false, ambient: true, ...data.settings, onboarded: true, lastCsvPromptMonth: curMonth() });
-    await load(); setLang(S.settings.lang || lang()); applyTheme(); render(); toast(tr('The hoard is restored'), { art: 'chest' });
+    await load(); await migrateCurrencies(); setLang(S.settings.lang || lang()); applyTheme(); render(); toast(tr('The hoard is restored'), { art: 'chest' });
   } catch (err) { toast(tr('Restore failed'), { sub: String(err.message || err) }); }
 });
 
@@ -836,6 +1247,22 @@ document.addEventListener('visibilitychange', async () => {
   }
 });
 window.addEventListener('online', async () => { if (await resolvePending()) render(); });
+
+// ---------------------------------------------------------------- settings migration
+// The separate export currency (EUR unless changed) became the default currency, which is now used
+// both on screen and in exports. If something else was shown on screen before, it becomes the
+// travel currency, switched off, so it's one tap to get it back.
+async function migrateCurrencies() {
+  const st = S.settings;
+  if (!('exportCurrency' in st) && 'travelOn' in st) return;
+  const shown = st.defaultCurrency, def = st.exportCurrency || 'EUR';
+  delete st.exportCurrency;
+  st.defaultCurrency = def;
+  st.travelOn = false;
+  st.travelCurrency = shown && shown !== def ? shown : (st.travelCurrency || 'USD');
+  for (const c of [def, st.travelCurrency]) if (!st.currencies.includes(c)) st.currencies.push(c);
+  await saveSettings();
+}
 
 // ---------------------------------------------------------------- boot
 async function boot() {
@@ -854,6 +1281,7 @@ async function boot() {
   if (!S.settings.lang) { S.settings.lang = lang(); await saveSettings(); }
   setLang(S.settings.lang);
   await persistRelabel();
+  await migrateCurrencies();
   magic.init(() => S.settings);
   fab.innerHTML = px('bigcoin');
   applyTheme();
@@ -873,5 +1301,5 @@ async function boot() {
 
 boot().catch(err => {
   console.error(err);
-  main.innerHTML = `<div class="empty"><div class="empty-e">⚠️</div><div class="empty-t">${tr('The hoard could not be opened')}</div><div class="empty-s">${String(err.message || err)}</div></div>`;
+  main.innerHTML = `<div class="empty"><div class="empty-e">⚠️</div><div class="empty-t">${tr('The hoard could not be opened')}</div><div class="empty-s">${esc(String(err.message || err))}</div></div>`;
 });

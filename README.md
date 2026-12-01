@@ -17,16 +17,20 @@ There's no build step and nothing to install. These are plain HTML, CSS and Java
 | Tab | What it is |
 |---|---|
 | **Hearth** | Monthly overview. The dragon's mood follows your budget: it sleeps while you're on track, stirs when you spend ahead of pace and breathes fire when you go over. Its gold pile shrinks as the budget is used up. Tap the dragon to play. |
-| **Ledger** | Every expense, with search and filters. |
-| **Coffers** | Monthly budgets: one total or per category. |
+| **Ledger** | Every expense, with search and filters (month, category, purse, coin and amount range). |
+| **Coffers** | Monthly budgets: one total or per category. Each month keeps its own coffer, carried forward until you change it; past months can be changed on their own. |
 | **Oracle** | Trends, month-on-month and year-on-year comparisons, budget vs actual, top categories. |
-| **Satchel** | Almanac (calendar), Tithes & dues (recurring payments and subscriptions), Treasure quests (savings goals), Purses (accounts), Categories, Coinage (currencies), Chronicles (PDF + CSV), import, backup and restore. |
+| **Satchel** | Almanac (calendar), Tithes & dues (recurring payments and subscriptions), Treasure quests (savings goals), Purses (accounts), Categories, Journeys (trip tags), Coinage (currencies), Chronicles (PDF + CSV), import, backup and restore. |
 
 **Language:** English or Deutsch, under Satchel → Preferences → Language (also on the welcome screen). On first launch, a German iPhone starts in German. Switching translates every screen, toast, the game and the PDF chronicle. Dates and numbers follow the language (1.234,56 £ in German). The built-in categories and purses are renamed too (e.g. Ale ↔ Met), but names you chose yourself are left alone. CSV column headers stay English, so files from either language import into the other.
 
-**Categories** are single words so they fit on the buttons: Hearth, Provisions, Tavern, Ale, Steeds, Market, Armour, Tolls, Guilds, Potions, Revelry, Voyages, Bathhouse, Gifts, Tomes, Sundries (German: Herd, Proviant, Taverne, Met, Rösser, Markt, Rüstung, Abgaben, Gilden, Tränke, Gelage, Reisen, Badehaus, Gaben, Bücher, Krimskrams). The older two-part names are renamed automatically on update.
+**Categories** are single words so they fit on the buttons. New hoards start with the same set, in the same order, as the monthly CSV template: Tavern, Provisions, Ale, Revelry, Steeds, Brew, Armour, Artifice, Cottage, Tomes, Gifts, Potions, Tourney, Guilds, Voyages, Hearth, Sundries (German: Taverne, Proviant, Met, Gelage, Rösser, Gebräu, Rüstung, Tüftelei, Hütte, Bücher, Gaben, Tränke, Turnier, Gilden, Reisen, Herd, Krimskrams). Older hoards keep Market, Tolls and Bathhouse too. The older two-part names are renamed automatically on update. Any category can be left out of spending (Count in spending): it stays in the ledger and the exports but not in totals, charts and coffers.
 
-These work exactly as in v3: multi-currency with everything converted to EUR at each day's rate, CSV exports in EUR, recurring payments filled in automatically, the monthly reminder for last month's report, and automatic day/night themes.
+These work exactly as in the plain Expenses app: multi-currency with everything converted to EUR at each day's rate, recurring payments filled in automatically, the monthly reminder for last month's report, and automatic day/night themes.
+
+**Foreign coin** (Satchel or Coinage): while it's on, new expenses start in that currency; totals, coffers and chronicles stay in your default coin, with a small note of what was recorded in other currencies.
+
+**Exports** use your default coin. The monthly summary CSV follows the template (Month, Eating out … Sports, your other categories, a blank column, Subscription, Travel, Housing Cost, Other), with the built-in categories in their template column (Tavern → Eating out, Provisions → Groceries, Ale → Drinks …). There is an all-months version you can fill in and import. The **All data CSV** holds everything (expenses, tithes, journeys, categories, purses, coffers, quests, settings) and restores it all; it uses the same layout as the plain app's, so files move between the two. Each journey can be exported on its own as a CSV or PDF chronicle.
 
 **Joe Mode:** every total is buried under a pile of pixel leaves. The real number never reaches the page, so there is nothing to peek at. Tapping a pile only rustles it. Single entries stay visible, and exports still contain everything.
 

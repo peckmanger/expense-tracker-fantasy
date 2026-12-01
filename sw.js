@@ -3,7 +3,7 @@
 // After you upload new files, the update shows up the next time you open the app.
 // Bump the number when you change files, so phones pick up the new version cleanly.
 const PREFIX = 'hoard-';
-const CACHE = PREFIX + 'v3';
+const CACHE = PREFIX + 'v4';
 const ASSETS = [
   './', './index.html', './styles.css', './app.js', './store.js', './views.js', './charts.js', './sprites.js',
   './magic.js', './game.js', './i18n.js', './report.js', './fx.js', './db.js', './manifest.json', './fonts/hoard-pixel.woff',

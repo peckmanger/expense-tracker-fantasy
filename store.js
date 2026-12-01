@@ -8,7 +8,7 @@ export const S = {
   tx: [], cats: [], accts: [], recur: [], goals: [], settings: null,
   tab: 'home', stack: [], draft: null,
   ui: {
-    txType: 'all', search: '', filter: { month: '', cat: '', acct: '' }, txLimit: 120,
+    txType: 'all', search: '', filter: { month: '', cat: '', acct: '', cur: '', min: '', max: '' }, txLimit: 120,
     budgetMonth: null, homeRange: '1M', insRange: '6M',
     calMode: 'month', calCursor: null, calSel: null,
     goalsTab: 'active', catsType: 'expense', reportMonth: null, curSearch: '',
@@ -39,6 +39,7 @@ export const PALETTE = ['#4f6bd8', '#5fae4f', '#e08a2e', '#a46bd6', '#d6517a', '
 
 // Each pixel sprite has an emoji twin, used wherever plain text is needed (PDF, CSV, pickers).
 export const SPRITE_EMOJI = {
+  mug: '☕',
   castle: '🏰', bread: '🥖', feast: '🍗', ale: '🍺', horseshoe: '🐎', sack: '💰', scroll: '📜', shield: '🛡️',
   potion: '🧪', lute: '🪕', map: '🗺️', mirror: '🪞', gift: '🎁', tome: '📚', barrel: '🛢️', helmet: '⛑️',
   candle: '🕯️', pouch: '👛', coins: '🪙', seal: '📜', chest: '🧰', egg: '🥚', crown: '👑', gem: '💎', key: '🗝️',
@@ -46,25 +47,31 @@ export const SPRITE_EMOJI = {
 };
 
 // Built-in categories: one short name per language (they must fit on the category buttons).
+// They follow the order of the CSV template; "sheet" is the template column each one goes in.
 // "old" lists earlier names — from the plain Expenses app and from v1 of this app — so they are
 // renamed automatically and their CSV files import onto the right category.
 export const CAT_DEFS = [
-  { key: 'hearth', sprite: 'castle', color: '#5b7fc7', en: 'Hearth', de: 'Herd', old: ['Housing', 'Hearth & Home'] },
-  { key: 'provisions', sprite: 'bread', color: '#5fae4f', en: 'Provisions', de: 'Proviant', old: ['Groceries'] },
-  { key: 'tavern', sprite: 'feast', color: '#e08a2e', en: 'Tavern', de: 'Taverne', old: ['Eating out', 'Tavern Feasts'] },
-  { key: 'ale', sprite: 'ale', color: '#e8b531', en: 'Ale', de: 'Met', old: ['Drinks', 'Ale & Mead'] },
-  { key: 'steeds', sprite: 'horseshoe', color: '#3fa7a0', en: 'Steeds', de: 'Rösser', old: ['Transport', 'Steeds & Carriages'] },
-  { key: 'market', sprite: 'sack', color: '#a46bd6', en: 'Market', de: 'Markt', old: ['Shopping', 'Market Wares'] },
-  { key: 'armour', sprite: 'helmet', color: '#8a94a6', en: 'Armour', de: 'Rüstung', old: ['Clothing', 'Armour & Garb'] },
-  { key: 'tolls', sprite: 'scroll', color: '#c9a227', en: 'Tolls', de: 'Abgaben', old: ['Bills & utilities', 'Tolls & Tithes'] },
-  { key: 'guilds', sprite: 'shield', color: '#4f6bd8', en: 'Guilds', de: 'Gilden', old: ['Subscriptions', 'Guild Dues'] },
-  { key: 'potions', sprite: 'potion', color: '#d6517a', en: 'Potions', de: 'Tränke', old: ['Health', 'Potions & Healers'] },
-  { key: 'revelry', sprite: 'lute', color: '#2f9e8f', en: 'Revelry', de: 'Gelage', old: ['Entertainment', 'Bards & Revelry'] },
-  { key: 'voyages', sprite: 'map', color: '#a07a4f', en: 'Voyages', de: 'Reisen', old: ['Travel', 'Quests & Voyages'] },
-  { key: 'bathhouse', sprite: 'mirror', color: '#e47fa4', en: 'Bathhouse', de: 'Badehaus', old: ['Personal care', 'Bathhouse & Barber'] },
-  { key: 'gifts', sprite: 'gift', color: '#c94a3b', en: 'Gifts', de: 'Gaben', old: ['Offerings & Gifts'] },
-  { key: 'tomes', sprite: 'tome', color: '#6fa8dc', en: 'Tomes', de: 'Bücher', old: ['Education', 'Tomes & Learning'] },
-  { key: 'sundries', sprite: 'barrel', color: '#8e8578', en: 'Sundries', de: 'Krimskrams', old: ['Other'] },
+  { key: 'tavern', sprite: 'feast', color: '#e08a2e', en: 'Tavern', de: 'Taverne', old: ['Eating out', 'Tavern Feasts'], sheet: 'Eating out' },
+  { key: 'provisions', sprite: 'bread', color: '#5fae4f', en: 'Provisions', de: 'Proviant', old: ['Groceries'], sheet: 'Groceries' },
+  { key: 'ale', sprite: 'ale', color: '#e8b531', en: 'Ale', de: 'Met', old: ['Drinks', 'Ale & Mead'], sheet: 'Drinks' },
+  { key: 'revelry', sprite: 'lute', color: '#2f9e8f', en: 'Revelry', de: 'Gelage', old: ['Entertainment', 'Bards & Revelry'], sheet: 'Entertainment' },
+  { key: 'steeds', sprite: 'horseshoe', color: '#3fa7a0', en: 'Steeds', de: 'Rösser', old: ['Transport', 'Transportation', 'Steeds & Carriages'], sheet: 'Transportation' },
+  { key: 'brew', sprite: 'mug', color: '#a07a4f', en: 'Brew', de: 'Gebräu', old: ['Coffee'], sheet: 'Coffee' },
+  { key: 'armour', sprite: 'helmet', color: '#8a94a6', en: 'Armour', de: 'Rüstung', old: ['Clothing', 'Armour & Garb'], sheet: 'Clothing' },
+  { key: 'artifice', sprite: 'cog', color: '#5b7fc7', en: 'Artifice', de: 'Tüftelei', old: ['Tech'], sheet: 'Tech' },
+  { key: 'cottage', sprite: 'house', color: '#e8b531', en: 'Cottage', de: 'Hütte', old: ['Home'], sheet: 'Home' },
+  { key: 'tomes', sprite: 'tome', color: '#6fa8dc', en: 'Tomes', de: 'Bücher', old: ['Education', 'Tomes & Learning'], sheet: 'Education' },
+  { key: 'gifts', sprite: 'gift', color: '#c94a3b', en: 'Gifts', de: 'Gaben', old: ['Offerings & Gifts'], sheet: 'Gifts' },
+  { key: 'potions', sprite: 'potion', color: '#d6517a', en: 'Potions', de: 'Tränke', old: ['Health', 'Potions & Healers'], sheet: 'Health' },
+  { key: 'tourney', sprite: 'sword', color: '#5fae4f', en: 'Tourney', de: 'Turnier', old: ['Sports'], sheet: 'Sports' },
+  { key: 'guilds', sprite: 'shield', color: '#4f6bd8', en: 'Guilds', de: 'Gilden', old: ['Subscriptions', 'Subscription', 'Guild Dues'], sheet: 'Subscription' },
+  { key: 'voyages', sprite: 'map', color: '#a07a4f', en: 'Voyages', de: 'Reisen', old: ['Travel', 'Quests & Voyages'], sheet: 'Travel' },
+  { key: 'hearth', sprite: 'castle', color: '#5b7fc7', en: 'Hearth', de: 'Herd', old: ['Housing', 'Housing Cost', 'Hearth & Home'], sheet: 'Housing Cost' },
+  { key: 'sundries', sprite: 'barrel', color: '#8e8578', en: 'Sundries', de: 'Krimskrams', old: ['Other'], sheet: 'Other' },
+  // Not in the CSV template, so no longer created on new installs (they get a column of their own when used).
+  { key: 'market', sprite: 'sack', color: '#a46bd6', en: 'Market', de: 'Markt', old: ['Shopping', 'Market Wares'], legacy: true },
+  { key: 'tolls', sprite: 'scroll', color: '#c9a227', en: 'Tolls', de: 'Abgaben', old: ['Bills & utilities', 'Tolls & Tithes'], legacy: true },
+  { key: 'bathhouse', sprite: 'mirror', color: '#e47fa4', en: 'Bathhouse', de: 'Badehaus', old: ['Personal care', 'Bathhouse & Barber'], legacy: true },
 ];
 export const ACCT_DEFS = [
   { key: 'bank', sprite: 'coins', en: 'Guild Bank', de: 'Gildenbank', old: ['Current account'] },
@@ -76,13 +83,26 @@ const low = s => String(s || '').trim().toLowerCase();
 const namesOf = d => [d.en, d.de, ...d.old].map(low);
 const defFor = (defs, name) => defs.find(d => namesOf(d).includes(low(name)));
 
+// ---------- CSV template (monthly summary) ----------
+// Columns: Month, SHEET_HEAD, any other categories, one blank-header column, SHEET_TAIL.
+// Headers are the template's own (English) names; built-in categories go in their "sheet" column.
+export const SHEET_HEAD = ['Eating out', 'Groceries', 'Drinks', 'Entertainment', 'Transportation', 'Coffee', 'Clothing', 'Tech', 'Home', 'Education', 'Gifts', 'Health', 'Sports'];
+export const SHEET_TAIL = ['Subscription', 'Travel', 'Housing Cost', 'Other'];
+// Older category names that belong in a template column.
+const SHEET_ALIAS = { transport: 'transportation', subscriptions: 'subscription', housing: 'housing cost', 'housing costs': 'housing cost' };
+export const sheetKey = name => {
+  const d = defFor(CAT_DEFS, name);
+  const n = String((d && d.sheet) || name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return SHEET_ALIAS[n] || n;
+};
+
 export function defaults() {
   const id = uid, L = lang();
-  const cats = CAT_DEFS.map((d, i) => ({ id: id(), key: d.key, name: d[L], icon: SPRITE_EMOJI[d.sprite], sprite: d.sprite, color: d.color, type: 'expense', order: i }));
+  const cats = CAT_DEFS.filter(d => !d.legacy).map((d, i) => ({ id: id(), key: d.key, name: d[L], icon: SPRITE_EMOJI[d.sprite], sprite: d.sprite, color: d.color, type: 'expense', order: i }));
   const accts = ACCT_DEFS.map((d, i) => ({ id: id(), key: d.key, name: d[L], icon: SPRITE_EMOJI[d.sprite], sprite: d.sprite, openingEUR: 0, order: i }));
   const settings = {
-    defaultCurrency: 'GBP', currencies: ['GBP', 'EUR', 'USD'], theme: 'auto', lang: L,
-    budget: { mode: 'total', total: 0, perCategory: {}, currency: 'GBP' },
+    defaultCurrency: 'EUR', travelOn: false, travelCurrency: 'USD', currencies: ['EUR', 'GBP', 'USD'], theme: 'auto', lang: L,
+    budgets: {}, trips: [], activeTrip: '',
     lastCsvPromptMonth: null, defaultAccount: accts[0].id, createdAt: Date.now(), joeMode: false,
     sound: false, ambient: true,
   };
@@ -140,8 +160,14 @@ export async function remove(kind, id) {
 }
 
 // ---------- utils ----------
+// Record ids. crypto.randomUUID needs a secure context (https), so fall back to a v4 UUID built
+// from crypto.getRandomValues, which works everywhere. Avoids non-crypto randomness (CodeQL: insecure randomness).
 export function uid() {
-  return (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const pad = n => String(n).padStart(2, '0');
@@ -194,6 +220,32 @@ export function fmtE(eur, opts) {
   const r = rate(dispCur());
   return r ? money(eur * r, dispCur(), opts) : money(eur, 'EUR', opts);
 }
+// ---------- exports ----------
+// CSV and PDF exports use the default currency, the same as the app.
+// Falls back to EUR when the rate for the default currency hasn't loaded yet.
+export const exportCurSetting = () => dispCur();
+export const exportCur = () => (rate(exportCurSetting()) ? exportCurSetting() : 'EUR');
+export const toExport = eur => eur * (rate(exportCur()) || 1);
+export const fmtX = (eur, opts) => money(toExport(eur), exportCur(), opts);
+// ---------- travel currency ----------
+// While travel mode is on, new expenses start in the travel currency. Totals always stay in the
+// default currency. Every entry keeps the amount and currency it was recorded in for good, so the
+// small "originally" notes stay after travel mode is turned off or switched to another currency.
+export const travelCur = () => (S.settings && S.settings.travelOn && S.settings.travelCurrency && S.settings.travelCurrency !== dispCur() ? S.settings.travelCurrency : null);
+export const entryCur = () => travelCur() || dispCur();
+// Original amounts per currency for the entries not recorded in `cur` (the default currency).
+export function foreignSums(list, cur = dispCur()) {
+  const m = {};
+  for (const t of list) if (t.currency && t.currency !== cur) m[t.currency] = (m[t.currency] || 0) + (+t.amount || 0);
+  return Object.entries(m).sort((a, b) => a[0].localeCompare(b[0]));
+}
+// e.g. "incl. USD $420.00 · GBP £35.00". Empty when everything was recorded in `cur`.
+export function foreignNote(list, cur) {
+  const f = foreignSums(list, cur);
+  return f.length ? tr('incl.') + ' ' + f.map(([c, v]) => `${c} ${money(v, c)}`).join(' · ') : '';
+}
+// Expenses of a month that count towards spending (all = true also takes excluded categories).
+export const monthTx = (mk, all = false) => S.tx.filter(t => t.type === 'expense' && t.date.startsWith(mk) && (all || counted(t)));
 // ---------- Joe Mode ----------
 // When on, every *total* is buried under a pile of pixel leaves. The real number is never put
 // in the page, so nothing can be peeked at. Single entries stay visible.
@@ -225,31 +277,49 @@ export const acct = id => S.accts.find(a => a.id === id) || null;
 export const catsOf = type => S.cats.filter(c => c.type === type).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 export const accounts = () => [...S.accts].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 
+// ---------- trips ----------
+// A trip is a simple tag on expenses (t.tripId). Trips live in settings.trips as { id, name, icon },
+// so backups carry them. settings.activeTrip is the trip new expenses are tagged with ('' = none).
+export const trips = () => (S.settings && S.settings.trips) || [];
+export const trip = id => (id && trips().find(x => x.id === id)) || null;
+export const activeTrip = () => (trip(S.settings && S.settings.activeTrip) || {}).id || '';
+// Every expense tagged with the trip, oldest first (all categories, the same as the exports).
+export const tripTx = id => S.tx.filter(t => t.type === 'expense' && t.tripId === id)
+  .sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0));
+
 // ---------- aggregates ----------
+// A category can be excluded from spending: its expenses stay in the list and in every
+// export (CSV and PDF), but are left out of totals, overviews, charts and budgets.
+export const isExcluded = id => !!(S.cats.find(c => c.id === id) || {}).excluded;
+export const counted = t => !isExcluded(t.categoryId);
 export function sumRange(from, to, type = 'expense', pred) {
   let s = 0;
   for (const t of S.tx) {
     if (t.type !== type || t.date < from || t.date > to) continue;
+    if (type === 'expense' && !counted(t)) continue;
     if (pred && !pred(t)) continue;
     s += eurOf(t);
   }
   return s;
 }
-export function monthStats(mk) {
+// all = true also counts excluded categories (used by the exports).
+export function monthStats(mk, all = false) {
   let spent = 0, income = 0, count = 0;
   const byCat = {};
   for (const t of S.tx) {
     if (!t.date.startsWith(mk)) continue;
+    if (!all && t.type === 'expense' && !counted(t)) continue;
     const e = eurOf(t);
     if (t.type === 'expense') { spent += e; count++; byCat[t.categoryId] = (byCat[t.categoryId] || 0) + e; }
     else income += e;
   }
   return { spent, income, net: income - spent, byCat, count };
 }
-export function byCategory(from, to) {
+export function byCategory(from, to, all = false) {
   const m = {};
   for (const t of S.tx) {
     if (t.type !== 'expense' || t.date < from || t.date > to) continue;
+    if (!all && !counted(t)) continue;
     m[t.categoryId] = (m[t.categoryId] || 0) + eurOf(t);
   }
   return Object.entries(m).map(([id, v]) => ({ cat: cat(id), value: v })).sort((a, b) => b.value - a.value);
@@ -263,7 +333,7 @@ export function topN(list, n = 5) {
 export function spentByAccount(from, to) {
   const m = {};
   for (const t of S.tx) {
-    if (t.type !== 'expense' || t.date < from || t.date > to) continue;
+    if (t.type !== 'expense' || t.date < from || t.date > to || !counted(t)) continue;
     m[t.accountId] = (m[t.accountId] || 0) + eurOf(t);
   }
   return m;
@@ -275,19 +345,61 @@ export function accountBalanceEUR(a) {
 }
 
 // ---------- budgets ----------
-export function hasBudget() {
-  const b = S.settings.budget;
-  return b.mode === 'total' ? +b.total > 0 : Object.values(b.perCategory).some(v => +v > 0);
+// Budgets are kept per month in settings.budgets, keyed 'YYYY-MM'. A month without its own
+// entry uses the latest earlier one, so a budget carries forward until it is changed.
+// '0000-00' is the starting budget from before budgets were per month (applies to all months).
+// Limits on excluded categories don't count towards the budget.
+const NO_BUDGET = { mode: 'total', total: 0, perCategory: {}, currency: 'EUR' };
+export function budgetPlan() {
+  const st = S.settings;
+  if (!st.budgets) {
+    st.budgets = {};
+    if (st.budget && (+st.budget.total > 0 || Object.keys(st.budget.perCategory || {}).length)) st.budgets['0000-00'] = st.budget;
+  }
+  delete st.budget;
+  return st.budgets;
 }
-export function totalBudgetEUR() {
-  const b = S.settings.budget;
+// The month whose entry applies to mk, or null if no budget was ever set by then.
+export function budgetSource(mk = curMonth()) {
+  return Object.keys(budgetPlan()).filter(k => k <= mk).sort().pop() || null;
+}
+export function budgetFor(mk = curMonth()) {
+  const k = budgetSource(mk);
+  return k ? budgetPlan()[k] : NO_BUDGET;
+}
+const sameBudget = (a, b) => JSON.stringify(a || NO_BUDGET) === JSON.stringify(b || NO_BUDGET);
+// Sets the budget for month mk. Later months that follow along change with it, but if mk is
+// in the past the next month is pinned to what it had, so a past change stays in that month.
+// b = null drops mk's own entry, so it follows the month before again.
+export function setBudget(mk, b) {
+  const plan = budgetPlan(), next = addMonthsKey(mk, 1);
+  if (mk < curMonth() && !(next in plan)) plan[next] = JSON.parse(JSON.stringify(budgetFor(next)));
+  if (b) plan[mk] = b; else delete plan[mk];
+  // Tidy up: drop entries that are the same as what they would inherit anyway.
+  let prev = null;
+  for (const k of Object.keys(plan).sort()) {
+    if (sameBudget(plan[k], prev)) delete plan[k]; else prev = plan[k];
+  }
+}
+export function removeCatBudget(id) {
+  let changed = false;
+  for (const b of Object.values(budgetPlan())) if (b.perCategory && id in b.perCategory) { delete b.perCategory[id]; changed = true; }
+  return changed;
+}
+const catLimits = b => Object.entries(b.perCategory || {}).filter(([id]) => !isExcluded(id)).map(([, v]) => +v || 0);
+export function hasBudget(mk) {
+  const b = budgetFor(mk);
+  return b.mode === 'total' ? +b.total > 0 : catLimits(b).some(v => v > 0);
+}
+export function totalBudgetEUR(mk) {
+  const b = budgetFor(mk);
   if (b.mode === 'total') return curToEur(+b.total || 0, b.currency);
-  return curToEur(Object.values(b.perCategory).reduce((a, v) => a + (+v || 0), 0), b.currency);
+  return curToEur(catLimits(b).reduce((a, v) => a + v, 0), b.currency);
 }
-export function catBudgetEUR(id) {
-  const b = S.settings.budget;
-  if (b.mode !== 'category') return 0;
-  const v = +b.perCategory[id] || 0;
+export function catBudgetEUR(id, mk) {
+  const b = budgetFor(mk);
+  if (b.mode !== 'category' || isExcluded(id)) return 0;
+  const v = +(b.perCategory || {})[id] || 0;
   return v ? curToEur(v, b.currency) : 0;
 }
 

@@ -42,6 +42,7 @@ export const SPR = {
 "castle": "................|..k.k......k.k..|.ksksk.kk.ksksk.|.kssskkrrkksssk.|.ksSskkrk.ksSsk.|.kssskksk.ksssk.|.kssskssskksssk.|.ksssssSssssssk.|.kssSsssssSsssk.|.kssssBBBsssssk.|.kssssBbBsssssk.|.ksSssBbBssSssk.|.kssssBbBsssssk.|.kSSSSBBBSSSSSk.|..kkkkkkkkkkkk..|................",
 "bread": "................|................|....kkkkkk......|..kkooooookk....|.koobbobobook...|kobybobobybook..|koyyyyyyyyyybok.|oyYyyYyyYyyyyok.|oyyyyyyyyyyyyok.|kooYYYYYYYYYook.|.kkooooooooook..|...kkkkkkkkkk...|................|................|................|................",
 "feast": "................|......kkk.......|.....koook......|....kobbbok.....|...kobobbbok....|...kobbbobbok...|...kobbbbbbok...|....kobbbobok...|.....kobbbok....|......kooWk.....|.......kWWk.....|......kWWWWk....|.......kWWk.....|........kk......|................|................",
+"mug": "................|....s...s.......|.....s...s......|....s...s.......|................|..kkkkkkkkkk....|..kBbbbbbbBk....|..kWWWWWWWVkkk..|..kWWWWWWWVk.kk.|..kWrWWWWWVk..k.|..kWWWWWWWVk.kk.|..kWWWWWWWVkkk..|...kWWWWWVk.....|..kkkkkkkkkkk...|.kVVVVVVVVVVVk..|..kkkkkkkkkkk...",
 "ale": "................|...kkkkk........|..kwwWwwk.......|.kwwwwWwwk......|.kYwwwwwYkkkk...|.kyyyyyyykbbbk..|.kyYyyyyykkkbk..|.kyYyyyyyk.kbk..|.kyYyyyyyk.kbk..|.kyYyyyyykkbk...|.kyYyyyyybbk....|.kyyyyyyykk.....|.kbbbbbbbk......|..kkkkkkk.......|................|................",
 "horseshoe": "................|...kkk....kkk...|..ksssk..ksssk..|.ksSSsk..ksSSsk.|.ksssk....ksssk.|.ksSsk....ksSsk.|.ksssk....ksssk.|.ksSsk....ksSsk.|.kssssk..kssssk.|..ksSsskkssSsk..|...kssSSSSssk...|....kssssssk....|.....kkkkkk.....|................|................|................",
 "sack": "................|......kkk.......|.....krrrk......|....kbbbbbk.....|.....krrrk......|....kbbbbbk.....|...kbbbbbbbk....|..kbbbbYbbbbk...|..kbbbYyYbbbk...|.kbbbbYyYbbbbk..|.kbbbbbYbbbbbk..|.kbbbbbbbbbbBk..|..kBbbbbbbbBBk..|...kBBBBBBBBk...|....kkkkkkkk....|................",
@@ -105,6 +106,7 @@ export const ICO = {
 "info": "....####....|..##....##..|.#...##...#.|.#........#.|#....##....#|#....##....#|#....##....#|#....##....#|.#...##...#.|.#........#.|..##....##..|....####....",
 "card": "............|############|#..........#|############|############|#..........#|#.###......#|#..........#|############|............|............|............",
 "eyeOff": "..........##|......#####.|....##....#.|...#.....#..|..#.....##..|.#.....#.#..|.#....#..#..|.#...#...#..|.#..#...#...|..##...#....|.#.####.....|#...........",
+"journey": "....#.......|....####....|....######..|....####....|....#.......|....#.......|...###......|.##...##....|#.......##..|..........#.|..#...#...#.|.#.#.#.#.#..",
 "piggy": "..########..|.#........#.|#..........#|############|#....##....#|#...#..#...#|#....##....#|#..........#|#..........#|############|............|............",
 "game": "..#....#....|..##..##....|..########..|.#........#.|.#..##.....#|#...##......|#..........#|#.....######|.#....#.....|..#...#.....|...####.....|............",
 "sound": "..........##|........##.#|......##...#|#.####.....#|##.........#|##.........#|#.####.....#|......##...#|........##.#|..........##|............|............",
@@ -112,7 +114,7 @@ export const ICO = {
 "fairy": "..##....##..|.#..#..#..#.|.#...##...#.|..#..##..#..|...#.##.#...|.....##.....|....####....|...######...|....####....|.....#.#....|..#.......#.|....#...#..."
 };
 
-export const ITEM_SPRITES = ["castle", "bread", "feast", "ale", "horseshoe", "sack", "scroll", "shield", "potion", "lute", "map", "mirror", "gift", "tome", "barrel", "helmet", "candle", "pouch", "coins", "seal", "chest", "egg", "crown", "gem", "key", "sword", "ring", "mushroom", "apple", "house", "boat", "paw", "cog", "wand", "flower"];
+export const ITEM_SPRITES = ["castle", "bread", "feast", "ale", "mug", "horseshoe", "sack", "scroll", "shield", "potion", "lute", "map", "mirror", "gift", "tome", "barrel", "helmet", "candle", "pouch", "coins", "seal", "chest", "egg", "crown", "gem", "key", "sword", "ring", "mushroom", "apple", "house", "boat", "paw", "cog", "wand", "flower"];
 
 const svgCache = {};
 function runs(rows, keep) {
